@@ -52,11 +52,11 @@ tap $parent $edits[1];& $adb -s $parent shell input text $ip;& $adb -s $parent s
 $x=ui $parent;$edits=@($x.SelectNodes('//node[@class="android.widget.EditText"]'))
 if($edits[1].GetAttribute('text') -ne $ip){throw 'IP input failed'}
 tap $parent (node $x 'Подключиться')
-[void](waitText $parent 'Звук поступает' 45);Write-Output 'PASS: audio RTP on upgraded WebRTC'
+[void](waitText $parent 'Рация' 45); [void](waitText $parent 'Звук поступает' 45);Write-Output 'PASS: audio RTP on upgraded WebRTC'
 tap $baby (waitText $baby 'Видео');[void](waitText $parent 'Видео идёт' 45);Write-Output 'PASS: audio to video'
 if ($Mode -eq 'Smoke') {
     tap $baby (waitText $baby 'Рация')
-    [void](waitText $parent 'Звук поступает' 45)
+    [void](waitText $parent 'Рация' 45); [void](waitText $parent 'Звук поступает' 45)
     Write-Output 'PASS: audio / video / audio'
     exit 0
 }
@@ -76,7 +76,7 @@ if ($Mode -eq 'Soak') {
 }
 for ($i=1; $i -le $ModeCycles; $i++) {
     tap $baby (waitText $baby 'Рация')
-    [void](waitText $parent 'Звук поступает' 45)
+    [void](waitText $parent 'Рация' 45); [void](waitText $parent 'Звук поступает' 45)
     tap $baby (waitText $baby 'Видео')
     [void](waitText $parent 'Видео идёт' 45)
     Write-Output "PASS: mode cycle $i"
@@ -102,7 +102,7 @@ try {
 [void](waitText $parent 'Видео идёт' 60)
 Write-Output 'PASS: video available after impairment'
 tap $baby (waitText $baby 'Рация')
-[void](waitText $parent 'Звук поступает' 45)
+[void](waitText $parent 'Рация' 45); [void](waitText $parent 'Звук поступает' 45)
 Write-Output 'PASS: audio mode after impairment'
 for ($i=1; $i -le $NetworkCycles; $i++) {
     $targets = switch ($i % 3) { 0 { @($baby,$parent) }; 1 { $baby }; 2 { $parent } }
@@ -110,7 +110,7 @@ for ($i=1; $i -le $NetworkCycles; $i++) {
     Start-Sleep 12
     if (node (ui $parent) 'Звук поступает') { throw 'False live status during Wi-Fi loss' }
     foreach ($d in $targets) { adbRun $d @('shell','svc','wifi','enable') | Out-Null }
-    [void](waitText $parent 'Звук поступает' 60)
+    [void](waitText $parent 'Рация' 60); [void](waitText $parent 'Звук поступает' 60)
     Write-Output "PASS: network cycle $i"
 }
 tap $baby (waitText $baby 'Видео')
