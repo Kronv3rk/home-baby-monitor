@@ -1,6 +1,7 @@
 package com.homebabymonitor
 
 import kotlinx.coroutines.flow.MutableStateFlow
+import com.homebabymonitor.core.SessionWatchdog.AudioStatus
 import org.webrtc.EglBase
 import org.webrtc.SurfaceViewRenderer
 import org.webrtc.VideoTrack
@@ -15,6 +16,7 @@ data class MonitorState(
     val audioOnly: Boolean = false,
     val modeChanging: Boolean = false,
     val audioLevel: Float? = null,
+    val audioStatus: AudioStatus = AudioStatus.INACTIVE,
     val localIp: String = "—",
     val remoteIp: String = "",
     val pairingPin: String = "",

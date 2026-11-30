@@ -24,8 +24,12 @@ fun main() {
     val enc = parent.seal("OFFER a\nb")
     check(baby.open(enc) == "OFFER a\nb")
     check(runCatching { baby.open(enc) }.isFailure) { "Encrypted message replay must fail" }
-    val corrupt = parent.seal("PING").dropLast(2) + "AA"
+    val original = parent.seal("PING")
+    val bytes = java.util.Base64.getUrlDecoder().decode(original.substring(4))
+    bytes[0] = (bytes[0].toInt() xor 1).toByte()
+    val corrupt = "ENC " + java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
     check(runCatching { baby.open(corrupt) }.isFailure) { "Corrupt ciphertext must fail" }
+    check(baby.open(original) == "PING") { "Failed authentication must not consume the receive counter" }
     val wrong = SecureSignalCipher(PairingCode.generate(), session, isServer = true)
     val hello = SecureSignalCipher(code, session, isServer = false).seal("AUTH")
     check(runCatching { wrong.open(hello) }.isFailure)

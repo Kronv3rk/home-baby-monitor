@@ -361,6 +361,17 @@ private fun ParentMonitorScreen(
             modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(22.dp)),
             onExpand = onFullscreen)
     }
+    if (!state.audioOnly) {
+        val audioStatus = state.audioStatus
+        val text = when (audioStatus) {
+            com.homebabymonitor.core.SessionWatchdog.AudioStatus.LIVE -> "Звук поступает"
+            com.homebabymonitor.core.SessionWatchdog.AudioStatus.STALE -> "Звук задерживается"
+            com.homebabymonitor.core.SessionWatchdog.AudioStatus.DISABLED -> "Микрофон выключен"
+            else -> "Ожидаем звук…"
+        }
+        Text(text, color = if (audioStatus == com.homebabymonitor.core.SessionWatchdog.AudioStatus.STALE) coral else muted,
+            fontSize = 13.sp)
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Surface(modifier = Modifier.weight(1f), color = panel, shape = RoundedCornerShape(15.dp)) {
             Column(Modifier.padding(15.dp)) {
@@ -451,7 +462,8 @@ private fun AudioMonitorPane(state: MonitorState) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Icon(Icons.Default.Mic, contentDescription = null, tint = if (state.connected) teal else muted,
                 modifier = Modifier.size(32.dp))
-            Text(if (!state.connected) "Ожидаем звук…" else if (!state.speakerEnabled) "Звук отключён на мониторе" else "Звук поступает",
+            Text(if (state.audioStatus == com.homebabymonitor.core.SessionWatchdog.AudioStatus.STALE) "Звук задерживается"
+                else if (!state.connected) "Ожидаем звук…" else if (!state.speakerEnabled) "Звук отключён на мониторе" else "Звук поступает",
                 color = foreground, fontWeight = FontWeight.Medium)
         }
         val level = state.audioLevel
