@@ -3,7 +3,10 @@ package com.homebabymonitor.ui
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.view.accessibility.AccessibilityManager
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -26,6 +29,8 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.homebabymonitor.MonitorBus
 import com.homebabymonitor.MonitorState
+import com.homebabymonitor.core.fullscreenControlsVisible
+import kotlinx.coroutines.delay
 import org.webrtc.RendererCommon
 import org.webrtc.SurfaceViewRenderer
 
@@ -81,20 +86,6 @@ internal fun VideoPane(
                     color = Color.White, fontSize = 13.sp)
             }
         }
-        if (cameraPreview) {
-            Surface(modifier = Modifier.align(Alignment.TopStart).padding(12.dp),
-                color = Color(0xD919222B), shape = RoundedCornerShape(50)) {
-                Text("Кадр с этой камеры", color = Color.White, fontSize = 12.sp,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp))
-            }
-        } else {
-            Surface(modifier = Modifier.align(Alignment.TopStart).padding(12.dp),
-                color = Color(0xD919222B), shape = RoundedCornerShape(50)) {
-                Text(if (state.connected) "В эфире" else "Нет связи",
-                    color = Color.White, fontSize = 12.sp,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp))
-            }
-        }
         if (onExpand != null) {
             IconButton(
                 onClick = onExpand,
@@ -104,20 +95,29 @@ internal fun VideoPane(
                 Icon(Icons.Default.Fullscreen, "Развернуть видео на весь экран", tint = Color.White)
             }
         }
-        if (!cameraPreview && state.actualVideo.isNotEmpty()) {
-            val detail = if (state.networkVideo.isBlank()) state.actualVideo
-                else "${state.actualVideo} · ${state.networkVideo}"
-            Text(detail, color = Color.White, fontSize = 11.sp,
-                modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp)
-                    .background(Color(0xAA182027), RoundedCornerShape(8.dp)).padding(6.dp))
-        }
     }
 }
 
 @Composable
 internal fun FullscreenMonitor(state: MonitorState, onClose: () -> Unit) {
-    val activity = LocalContext.current.findActivity()
+    val context = LocalContext.current
+    val activity = context.findActivity()
     var crop by rememberSaveable { mutableStateOf(false) }
+    var requestedControls by remember { mutableStateOf(true) }
+    val accessibility = remember(context) { context.getSystemService(AccessibilityManager::class.java) }
+    var touchExploration by remember(accessibility) { mutableStateOf(accessibility?.isTouchExplorationEnabled == true) }
+    DisposableEffect(accessibility) {
+        val listener = AccessibilityManager.TouchExplorationStateChangeListener { touchExploration = it }
+        accessibility?.addTouchExplorationStateChangeListener(listener)
+        onDispose { accessibility?.removeTouchExplorationStateChangeListener(listener) }
+    }
+    LaunchedEffect(requestedControls, state.connected, touchExploration, crop) {
+        if (requestedControls && state.connected && !touchExploration) {
+            delay(3500)
+            requestedControls = false
+        }
+    }
+    val controlsVisible = fullscreenControlsVisible(requestedControls, state.connected, touchExploration)
     DisposableEffect(activity) {
         val window = activity?.window
         val controller = window?.let { WindowInsetsControllerCompat(it, it.decorView) }
@@ -126,20 +126,19 @@ internal fun FullscreenMonitor(state: MonitorState, onClose: () -> Unit) {
     }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         VideoPane(state, cameraPreview = false, modifier = Modifier.fillMaxSize(), crop = crop)
-        Row(Modifier.align(Alignment.TopEnd).padding(16.dp),
+        Box(Modifier.matchParentSize().clickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null,
+            onClickLabel = if (controlsVisible) "Скрыть управление" else "Показать управление"
+        ) { requestedControls = !controlsVisible })
+        if (controlsVisible) Row(Modifier.align(Alignment.TopEnd).padding(16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Surface(onClick = { crop = !crop }, color = Color(0xD919222B),
-                shape = RoundedCornerShape(12.dp)) {
-                Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.AspectRatio, null, tint = Color.White, modifier = Modifier.size(19.dp))
-                    Spacer(Modifier.width(7.dp))
-                    Text(if (crop) "Без обрезки" else "Заполнить экран",
-                        color = Color.White, fontSize = 13.sp)
-                }
+            IconButton(onClick = { crop = !crop; requestedControls = true },
+                modifier = Modifier.background(Color(0xD919222B), RoundedCornerShape(50))) {
+                Icon(Icons.Default.AspectRatio, if (crop) "Без обрезки" else "Заполнить экран", tint = Color.White)
             }
             IconButton(onClick = onClose,
-                modifier = Modifier.background(Color(0xD919222B), RoundedCornerShape(12.dp))) {
+                modifier = Modifier.background(Color(0xD919222B), RoundedCornerShape(50))) {
                 Icon(Icons.Default.CloseFullscreen, "Выйти из полноэкранного режима", tint = Color.White)
             }
         }

@@ -36,4 +36,17 @@ class MonitorNavigationTest {
         assertEquals(false, fullscreenAvailable(parent = false, audioOnly = false, alertVisible = false))
         assertEquals(true, fullscreenAvailable(parent = true, audioOnly = false, alertVisible = false))
     }
+
+    @Test fun fullscreenControlsCannotHideDuringSignalLoss() {
+        assertEquals(true, fullscreenControlsVisible(requested = false, connected = false, touchExploration = false))
+    }
+
+    @Test fun accessibilityKeepsFullscreenControlsVisible() {
+        assertEquals(true, fullscreenControlsVisible(requested = false, connected = true, touchExploration = true))
+    }
+
+    @Test fun connectedFullscreenCanHideAndRestoreControls() {
+        assertEquals(false, fullscreenControlsVisible(requested = false, connected = true, touchExploration = false))
+        assertEquals(true, fullscreenControlsVisible(requested = true, connected = true, touchExploration = false))
+    }
 }
