@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.view.accessibility.AccessibilityManager
+import android.view.View
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -62,6 +63,7 @@ internal fun VideoPane(
                 }
             },
             update = { renderer ->
+                renderer.visibility = if (cameraPreview || state.connected) View.VISIBLE else View.INVISIBLE
                 if (renderer.tag != crop) {
                     renderer.setScalingType(
                         if (crop) RendererCommon.ScalingType.SCALE_ASPECT_FILL
@@ -134,6 +136,7 @@ internal fun FullscreenMonitor(state: MonitorState, onClose: () -> Unit) {
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         VideoPane(state, cameraPreview = false, modifier = Modifier.fillMaxSize(), crop = crop)
         Box(Modifier.matchParentSize().clickable(
+            enabled = state.connected && !touchExploration,
             interactionSource = remember { MutableInteractionSource() },
             indication = null,
             onClickLabel = if (controlsVisible) "Скрыть управление" else "Показать управление"

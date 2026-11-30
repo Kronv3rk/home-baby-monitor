@@ -23,6 +23,7 @@ import com.homebabymonitor.core.InitializationGate
 import com.homebabymonitor.core.WireMessage
 import com.homebabymonitor.core.VideoModeTransition
 import com.homebabymonitor.core.VideoRateGuard
+import com.homebabymonitor.core.ControlTraffic
 import org.webrtc.*
 import org.webrtc.audio.JavaAudioDeviceModule
 import java.nio.ByteBuffer
@@ -98,6 +99,9 @@ class RtcEngine(
     private var factory: PeerConnectionFactory? = null
     @Volatile private var peer: PeerConnection? = null
     @Volatile private var channel: DataChannel? = null
+    @Volatile private var feedbackChannel: DataChannel? = null
+    @Volatile private var feedbackSupported = false
+    private val feedbackSent = AtomicBoolean(false)
     private var observedVideoTrack: VideoTrack? = null
     private var receivedFrames = 0
     private var lastReceivedReport = android.os.SystemClock.elapsedRealtime()
@@ -494,27 +498,88 @@ class RtcEngine(
 
     private fun installChannel(newChannel: DataChannel?) {
         if (newChannel == null) return
-        channel = newChannel
+        val feedback = newChannel.label() == "feedback-v1"
+        when {
+            feedback && feedbackSupported && feedbackChannel == null -> feedbackChannel = newChannel
+            newChannel.label() == "controls" && channel == null -> channel = newChannel
+            else -> { newChannel.close(); return }
+        }
         val generation = peerGeneration
         newChannel.registerObserver(object : DataChannel.Observer {
             override fun onBufferedAmountChange(previousAmount: Long) {}
-            override fun onStateChange() {}
+            override fun onStateChange() {
+                if (feedback && generation == peerGeneration && !closing.get() &&
+                    newChannel.state() == DataChannel.State.OPEN) Log.i("RtcEngine", "Expiring feedback channel open")
+            }
             override fun onMessage(buffer: DataChannel.Buffer) {
                 if (closing.get() || generation != peerGeneration || buffer.binary) return
                 val data = buffer.data.slice()
-                if (data.remaining() > 2048) return
+                if (data.remaining() !in 1..2048) return
                 val bytes = ByteArray(data.remaining())
                 data.get(bytes)
-                onControl(String(bytes, StandardCharsets.UTF_8))
+                val message = String(bytes, StandardCharsets.UTF_8)
+                if (feedback) {
+                    if (role == Role.BABY && ControlTraffic.isFeedback(message)) onControl(message)
+                    return
+                }
+                when {
+                    role == Role.BABY && message == "TELEMETRY:1" -> {
+                        feedbackSupported = true
+                        sendControl("TELEMETRY_OK:1")
+                    }
+                    role == Role.PARENT && message == "TELEMETRY_OK:1" -> feedbackSupported = true
+                    else -> onControl(message)
+                }
             }
         })
     }
 
-    fun sendControl(message: String): Boolean {
-        val dc = channel ?: return false
-        if (dc.state() != DataChannel.State.OPEN) return false
-        return try { dc.send(DataChannel.Buffer(ByteBuffer.wrap(message.toByteArray(StandardCharsets.UTF_8)), false)) }
-        catch (_: Exception) { false }
+    private fun isChannelOpen(dc: DataChannel?): Boolean =
+        try { dc?.state() == DataChannel.State.OPEN } catch (_: Exception) { false }
+
+    /** Negotiate first on the legacy channel: older cameras must never see a second channel. */
+    @Synchronized fun prepareFeedbackChannel() {
+        if (role != Role.PARENT || closing.get() || !isChannelOpen(channel)) return
+        if (!feedbackSupported) {
+            sendControl("TELEMETRY:1")
+            return
+        }
+        val previous = feedbackChannel
+        if (previous != null && previous.state() != DataChannel.State.CLOSED) return
+        try {
+            if (previous != null) {
+                previous.unregisterObserver()
+                feedbackChannel = null
+            }
+            val init = DataChannel.Init().apply {
+                ordered = true
+                maxRetransmitTimeMs = 1200
+            }
+            installChannel(peer?.createDataChannel("feedback-v1", init))
+        } catch (e: Exception) { Log.w("RtcEngine", "Feedback channel unavailable", e) }
+    }
+
+    fun sendReceptionHealth(health: ReceptionHealth): Boolean {
+        if (!health.valid) return false
+        val message = health.encode()
+        val feedback = feedbackChannel
+        if (!isChannelOpen(feedback)) return sendControl(message)
+        val sent = sendMessage(feedback, message)
+        if (sent && feedbackSent.compareAndSet(false, true))
+            Log.i("RtcEngine", "Expiring feedback sent")
+        return sent
+    }
+
+    fun sendControl(message: String): Boolean = sendMessage(channel, message)
+
+    private fun sendMessage(dc: DataChannel?, message: String): Boolean {
+        if (dc == null || closing.get()) return false
+        return try {
+            if (dc.state() != DataChannel.State.OPEN) return false
+            val bytes = message.toByteArray(StandardCharsets.UTF_8)
+            if (!ControlTraffic.canSend(message, dc.bufferedAmount(), bytes.size)) return false
+            dc.send(DataChannel.Buffer(ByteBuffer.wrap(bytes), false))
+        } catch (_: Exception) { false }
     }
 
     fun onSignal(message: WireMessage) {
@@ -783,6 +848,11 @@ class RtcEngine(
         try { channel?.unregisterObserver() } catch (_: Exception) {}
         try { channel?.close() } catch (_: Exception) {}
         channel = null
+        try { feedbackChannel?.unregisterObserver() } catch (_: Exception) {}
+        try { feedbackChannel?.close() } catch (_: Exception) {}
+        feedbackChannel = null
+        feedbackSupported = false
+        feedbackSent.set(false)
         inboundAudioTrack = null
         receptionSampler = VideoReceptionSampler()
         receivedFrames = 0

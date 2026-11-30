@@ -109,7 +109,9 @@ internal fun ActionCard(icon: ImageVector, title: String, subtitle: String, onCl
 @Composable
 internal fun Detail(label: String, value: String) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-        Text(label, color = muted, fontSize = 13.sp)
-        Text(value, color = foreground, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+        Text(label, Modifier.weight(1f), color = muted, fontSize = 13.sp)
+        Spacer(Modifier.width(10.dp))
+        Text(value, Modifier.weight(1f), color = foreground, fontWeight = FontWeight.Medium,
+            fontSize = 13.sp, textAlign = androidx.compose.ui.text.style.TextAlign.End)
     }
 }

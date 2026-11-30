@@ -769,6 +769,7 @@ class MonitorService : Service() {
     }
 
     private fun tickParentVideo() {
+        engine?.prepareFeedbackChannel()
         engine?.localEndpointLimit()?.let { limit ->
             engine?.sendControl(limit.encode())
         }
@@ -780,7 +781,7 @@ class MonitorService : Service() {
         }
         engine?.pollVideoStats(
             onResult = { stats -> MonitorBus.mutate { it.copy(networkVideo = stats) } },
-            onFeedback = { health -> engine?.sendControl(health.encode()) },
+            onFeedback = { health -> engine?.sendReceptionHealth(health) },
             onTiming = { timing -> MonitorBus.mutate { it.copy(videoTiming = timing) } }
         )
     }
