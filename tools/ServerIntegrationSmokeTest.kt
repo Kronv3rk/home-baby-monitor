@@ -143,5 +143,16 @@ fun main() {
         } finally { firstParent.stop() }
 
     } finally { baby.stop() }
+    // Restarting the listener must allow the same pairing secret to authenticate again.
+    val restartedAccepted = CountDownLatch(1)
+    val restarted = BabySignalServer("127.0.0.1", code, { _, _ -> restartedAccepted.countDown() }, {}, {}, {})
+    restarted.start()
+    try {
+        val returning = ParentConnector("127.0.0.1", code, { _, _ -> }, {}, {}, {})
+        returning.start()
+        try {
+            check(restartedAccepted.await(5, TimeUnit.SECONDS)) { "Listener restart prevented reconnection with existing code" }
+        } finally { returning.stop() }
+    } finally { restarted.stop() }
     println("ServerIntegrationSmokeTest: ALL PASSED")
 }

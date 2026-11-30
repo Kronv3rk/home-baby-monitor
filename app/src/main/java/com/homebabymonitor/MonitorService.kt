@@ -34,6 +34,7 @@ import com.homebabymonitor.core.WireMessage
 import com.homebabymonitor.net.BabyBeacon
 import com.homebabymonitor.net.BabySignalServer
 import com.homebabymonitor.net.LocalIp
+import com.homebabymonitor.net.WifiRoute
 import com.homebabymonitor.net.ParentConnector
 import com.homebabymonitor.net.SignalPipe
 import com.homebabymonitor.rtc.RtcEngine
@@ -77,6 +78,9 @@ class MonitorService : Service() {
     private var engine: RtcEngine? = null
     private var beacon: BabyBeacon? = null
     private var server: BabySignalServer? = null
+    private val babyNetworkLock = Any()
+    private var babyRoute: WifiRoute? = null
+    private var babyTransportGeneration = 0L
     private var connector: ParentConnector? = null
     @Volatile private var pipe: SignalPipe? = null
     private var ticker: ScheduledExecutorService? = null
@@ -315,7 +319,7 @@ class MonitorService : Service() {
     }
 
     /** A Network handle becomes invalid after Wi-Fi disconnects, even if its IPv4 address is reused. */
-    @Synchronized private fun refreshWifiBinding(): String? {
+    @Synchronized private fun refreshWifiBinding(): WifiRoute? {
         if (!running.get()) return null
         val route = LocalIp.route(this) ?: return null
         val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -329,7 +333,7 @@ class MonitorService : Service() {
             return null
         }
         MonitorBus.mutate { it.copy(localIp = route.address) }
-        return route.address
+        return route
     }
 
     @Synchronized private fun clearWifiBinding() {
@@ -341,8 +345,8 @@ class MonitorService : Service() {
         val attempt = object : Runnable {
             override fun run() {
                 if (!running.get() || mediaStarted) return
-                val address = refreshWifiBinding()
-                if (address == null) {
+                val route = refreshWifiBinding()
+                if (route == null) {
                     MonitorBus.mutate {
                         it.copy(localIp = "—", status = "Ожидание Wi-Fi",
                             error = "Подключите этот телефон к домашнему Wi-Fi. Камера запустится автоматически.")
@@ -352,17 +356,17 @@ class MonitorService : Service() {
                 }
                 mediaStarted = true
                 MonitorBus.mutate {
-                    it.copy(localIp = address, error = "",
+                    it.copy(localIp = route.address, error = "",
                         status = if (newRole == Role.BABY) "Запускаем камеру" else "Подключаемся к камере")
                 }
-                startSession(newRole, ip, pin, address)
+                startSession(newRole, ip, pin, route)
             }
         }
         wifiRetry = attempt
         attempt.run()
     }
 
-    private fun startSession(newRole: Role, ip: String, pin: String, wifiIp: String) {
+    private fun startSession(newRole: Role, ip: String, pin: String, route: WifiRoute) {
         acquirePowerLocks()
         configureAudioOutput()
         try {
@@ -407,26 +411,7 @@ class MonitorService : Service() {
             stopSelf(); return
         }
         if (newRole == Role.BABY) {
-            val code = MonitorBus.state.value.pairingPin
-            val localIp = wifiIp
-            if (!LocalAddress.isPrivateIpv4(localIp)) {
-                MonitorBus.mutate { it.copy(error = "Не удалось определить локальный IPv4-адрес Wi-Fi") }
-                stopSelf(); return
-            }
-            server = BabySignalServer(
-                bindIp = localIp,
-                pin = code,
-                onConnected = { session, remote ->
-                    pipe = session
-                    MonitorBus.mutate { it.copy(remoteIp = remote, status = "Подключаем второй телефон…") }
-                    engine?.preparePeer(false)
-                },
-                onMessage = { engine?.onSignal(it) },
-                onDisconnected = { onSignalDisconnected() },
-                onError = { message -> MonitorBus.mutate { it.copy(error = message) } }
-            ).also { it.start() }
-            beacon = BabyBeacon(localIp).also { it.start() }
-            MonitorBus.mutate { it.copy(status = "Ожидание родительского телефона") }
+            updateBabyTransport(route)
         } else {
             connector = ParentConnector(
                 ipOverride = ip,
@@ -443,7 +428,7 @@ class MonitorService : Service() {
                     MonitorBus.mutate { it.copy(error = "Код подключения не подошёл") }
                     stopSelf()
                 },
-                localBindIp = { refreshWifiBinding() ?: throw IOException("Wi-Fi route unavailable") },
+                localBindIp = { refreshWifiBinding()?.address ?: throw IOException("Wi-Fi route unavailable") },
                 onBusy = {
                     MonitorBus.mutate { it.copy(error = "Камера уже подключена к другому телефону") }
                     stopSelf()
@@ -453,6 +438,52 @@ class MonitorService : Service() {
         ticker = Executors.newSingleThreadScheduledExecutor().also { scheduler ->
             scheduler.scheduleWithFixedDelay({ tick() }, 2, 2, TimeUnit.SECONDS)
         }
+    }
+
+    // Only the network transport is recreated. The media engine and pairing code belong to the session.
+    private fun updateBabyTransport(route: WifiRoute?) = synchronized(babyNetworkLock) {
+        if (!running.get() || role != Role.BABY) return@synchronized
+        val usable = route?.takeIf { LocalAddress.isPrivateIpv4(it.address) }
+        if (usable == babyRoute && server?.hasFailed() != true) return@synchronized
+        val hadTransport = server != null
+        stopBabyTransport()
+        if (hadTransport) onSignalDisconnected()
+        if (usable == null) {
+            MonitorBus.mutate { it.copy(localIp = "—", connected = false, status = "Ожидание Wi-Fi") }
+            return@synchronized
+        }
+        babyRoute = usable
+        val generation = babyTransportGeneration
+        server = BabySignalServer(
+            bindIp = usable.address,
+            pin = MonitorBus.state.value.pairingPin,
+            onConnected = { session, remote ->
+                withBabyTransport(generation) {
+                    pipe = session
+                    MonitorBus.mutate { it.copy(remoteIp = remote, status = "Подключаем второй телефон…") }
+                    engine?.preparePeer(false)
+                }
+            },
+            onMessage = { message -> withBabyTransport(generation) { engine?.onSignal(message) } },
+            onDisconnected = { withBabyTransport(generation) { onSignalDisconnected() } },
+            onError = { message -> withBabyTransport(generation) { MonitorBus.mutate { it.copy(error = message) } } }
+        )
+        beacon = BabyBeacon(usable.address)
+        MonitorBus.mutate { it.copy(localIp = usable.address, status = "Ожидание родительского телефона") }
+        server?.start()
+        beacon?.start()
+        Log.i("MonitorService", "Camera signaling transport started on current Wi-Fi")
+    }
+
+    private fun withBabyTransport(generation: Long, action: () -> Unit) = synchronized(babyNetworkLock) {
+        if (running.get() && generation == babyTransportGeneration) action()
+    }
+
+    private fun stopBabyTransport() = synchronized(babyNetworkLock) {
+        babyTransportGeneration++
+        babyRoute = null
+        server?.stop(); server = null
+        beacon?.stop(); beacon = null
     }
 
     private fun onMediaConnection(connected: Boolean) {
@@ -736,6 +767,7 @@ class MonitorService : Service() {
             wakeLease?.refresh(SystemClock.elapsedRealtime())
         } catch (e: Exception) { Log.w("MonitorService", "Could not renew CPU wake lease", e) }
         try {
+            if (role == Role.BABY) updateBabyTransport(refreshWifiBinding())
             pipe?.send(WireMessage.Ping)
             if (role == Role.BABY) {
                 val audioOnly = MonitorBus.state.value.audioOnly
@@ -911,8 +943,7 @@ class MonitorService : Service() {
         sleepPlayer.stop()
         ticker?.shutdownNow(); ticker = null
         connector?.stop(); connector = null
-        server?.stop(); server = null
-        beacon?.stop(); beacon = null
+        stopBabyTransport()
         pipe?.close(); pipe = null
         try { engine?.stop() } catch (_: Exception) {}
         engine = null
