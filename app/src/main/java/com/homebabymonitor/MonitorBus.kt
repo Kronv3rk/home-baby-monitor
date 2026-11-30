@@ -1,6 +1,7 @@
 package com.homebabymonitor
 
 import kotlinx.coroutines.flow.MutableStateFlow
+import com.homebabymonitor.core.TrackSinks
 import com.homebabymonitor.core.SessionWatchdog.AudioStatus
 import org.webrtc.EglBase
 import org.webrtc.SurfaceViewRenderer
@@ -55,36 +56,23 @@ object MonitorBus {
     val state = MutableStateFlow(MonitorState())
     val eglBase: EglBase by lazy { EglBase.create() }
 
-    private var remoteTrack: VideoTrack? = null
-    private var cameraTrack: VideoTrack? = null
-    private val remoteRenderers = LinkedHashSet<SurfaceViewRenderer>()
-    private val cameraRenderers = LinkedHashSet<SurfaceViewRenderer>()
+    private val remote = TrackSinks<VideoTrack, SurfaceViewRenderer>(
+        { track, renderer -> track.addSink(renderer) },
+        { track, renderer -> track.removeSink(renderer) }
+    )
+    private val camera = TrackSinks<VideoTrack, SurfaceViewRenderer>(
+        { track, renderer -> track.addSink(renderer) },
+        { track, renderer -> track.removeSink(renderer) }
+    )
 
-    @Synchronized fun setVideoTrack(track: VideoTrack?) {
-        if (remoteTrack === track) return
-        remoteRenderers.forEach { renderer -> remoteTrack?.removeSink(renderer) }
-        remoteTrack = track
-        remoteRenderers.forEach { renderer -> track?.addSink(renderer) }
-    }
+    fun setVideoTrack(track: VideoTrack?) = remote.replace(track)
+    fun setCameraVideoTrack(track: VideoTrack?) = camera.replace(track)
 
-    @Synchronized fun setCameraVideoTrack(track: VideoTrack?) {
-        if (cameraTrack === track) return
-        cameraRenderers.forEach { renderer -> cameraTrack?.removeSink(renderer) }
-        cameraTrack = track
-        cameraRenderers.forEach { renderer -> track?.addSink(renderer) }
-    }
+    fun attachRenderer(view: SurfaceViewRenderer, cameraPreview: Boolean) =
+        (if (cameraPreview) camera else remote).attach(view)
 
-    @Synchronized fun attachRenderer(view: SurfaceViewRenderer, cameraPreview: Boolean) {
-        val renderers = if (cameraPreview) cameraRenderers else remoteRenderers
-        val track = if (cameraPreview) cameraTrack else remoteTrack
-        if (renderers.add(view)) track?.addSink(view)
-    }
-
-    @Synchronized fun detachRenderer(view: SurfaceViewRenderer, cameraPreview: Boolean) {
-        val renderers = if (cameraPreview) cameraRenderers else remoteRenderers
-        val track = if (cameraPreview) cameraTrack else remoteTrack
-        if (renderers.remove(view)) track?.removeSink(view)
-    }
+    fun detachRenderer(view: SurfaceViewRenderer, cameraPreview: Boolean) =
+        (if (cameraPreview) camera else remote).detach(view)
 
     fun mutate(transform: (MonitorState) -> MonitorState) {
         synchronized(this) { state.value = transform(state.value) }
