@@ -101,25 +101,26 @@ internal fun MonitorScreen(
             verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Default.Favorite, null, tint = teal, modifier = Modifier.size(21.dp))
             Spacer(Modifier.width(10.dp))
-            Text("Домашняя няня", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+            Text("Домашняя няня", color = foreground, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.weight(1f))
             Box(Modifier.size(8.dp).background(if (state.connected) teal else faint, CircleShape))
         }
         if (state.role == Role.PARENT && state.incidentTitle.isNotBlank()) {
-            Surface(color = Color(0xFF57342D), shape = RoundedCornerShape(14.dp),
+            Surface(color = MaterialTheme.colorScheme.errorContainer, shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.WarningAmber, null, tint = coral)
+                        Icon(Icons.Default.WarningAmber, null, tint = MaterialTheme.colorScheme.onErrorContainer)
                         Spacer(Modifier.width(9.dp))
-                        Text(state.incidentTitle, color = Color.White,
+                        Text(state.incidentTitle, color = MaterialTheme.colorScheme.onErrorContainer,
                             fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     }
                     Text(if (state.incidentAcknowledged)
                         "Предупреждение подтверждено. Проверка соединения продолжается."
                         else "Если проблема сохраняется, предупреждение повторится через минуту.",
-                        color = Color.White, fontSize = 12.sp, lineHeight = 18.sp)
-                    if (!state.incidentAcknowledged) TextButton(onClick = acknowledgeAlert) {
+                        color = MaterialTheme.colorScheme.onErrorContainer, fontSize = 12.sp, lineHeight = 18.sp)
+                    if (!state.incidentAcknowledged) TextButton(onClick = acknowledgeAlert,
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onErrorContainer)) {
                         Text("Подтвердить предупреждение")
                     }
                 }
@@ -127,14 +128,14 @@ internal fun MonitorScreen(
         }
         if (state.error.isNotBlank()) {
             Surface(
-                color = Color(0xFF463038),
+                color = MaterialTheme.colorScheme.errorContainer,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)
             ) {
                 Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = coral)
+                    Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = MaterialTheme.colorScheme.onErrorContainer)
                     Spacer(Modifier.width(10.dp))
-                    Text(state.error, color = Color.White, fontSize = 13.sp,
+                    Text(state.error, color = MaterialTheme.colorScheme.onErrorContainer, fontSize = 13.sp,
                         lineHeight = 18.sp, modifier = Modifier.weight(1f), maxLines = 3,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 }
@@ -206,7 +207,7 @@ private fun WelcomeScreen(
     var pin by remember { mutableStateOf("") }
     var ip by remember { mutableStateOf("") }
     Text("Подключение", fontWeight = FontWeight.SemiBold,
-        fontSize = 28.sp, lineHeight = 34.sp, color = Color.White)
+        fontSize = 28.sp, lineHeight = 34.sp, color = foreground)
     Text("Один телефон передаёт видео и звук, второй показывает трансляцию.",
         color = muted, fontSize = 14.sp, lineHeight = 21.sp)
     ActionCard(Icons.Default.Videocam, "Камера", "В комнате ребёнка, вне его досягаемости", startBaby)
@@ -214,7 +215,7 @@ private fun WelcomeScreen(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Default.PhoneAndroid, null, tint = teal)
             Spacer(Modifier.width(10.dp))
-            Text("Родительский телефон", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+            Text("Родительский телефон", color = foreground, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
         }
         Button(onClick = scanQr, modifier = Modifier.fillMaxWidth().height(52.dp)) {
             Icon(Icons.Default.QrCodeScanner, null)
@@ -252,7 +253,7 @@ private fun BabyCameraScreen(
     val showPairing = com.homebabymonitor.core.PairingVisibility.show(state.connected, revealPairing)
     StatusHeader("Камера", state)
 
-    Text("Что видит камера", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+    Text("Что видит камера", color = foreground, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
     VideoPane(state = state, cameraPreview = true,
         modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(20.dp)))
     Text("Предпросмотр работает и до подключения монитора. Установите камеру, ориентируясь по изображению.",
@@ -262,7 +263,7 @@ private fun BabyCameraScreen(
         runCatching { PairingLink.create(state.localIp, state.pairingPin) }.getOrNull()
     }
     Panel {
-        Text("Подключить второй телефон", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+        Text("Подключить второй телефон", color = foreground, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
         if (showPairing) {
             if (qrContent != null) {
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -274,7 +275,7 @@ private fun BabyCameraScreen(
             }
             HorizontalDivider(color = faint)
             Text("Код для ручного подключения", color = muted, fontSize = 12.sp)
-            Text(state.pairingPin, color = Color.White, fontSize = 20.sp, letterSpacing = 1.sp,
+            Text(state.pairingPin, color = foreground, fontSize = 20.sp, letterSpacing = 1.sp,
                 lineHeight = 26.sp, fontWeight = FontWeight.SemiBold)
         } else {
             Text("Код скрыт, пока идёт трансляция.", color = muted, fontSize = 13.sp)
@@ -288,7 +289,7 @@ private fun BabyCameraScreen(
     }
 
     Panel {
-        Text("Качество видеопотока", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+        Text("Качество видеопотока", color = foreground, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
         Text("«Автоматически» повышает качество на стабильном Wi-Fi и снижает его при задержках, потерях кадров и перегреве.",
             color = muted, fontSize = 12.sp, lineHeight = 18.sp)
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -307,10 +308,10 @@ private fun BabyCameraScreen(
     }
 
     Panel {
-        Text("Звук на телефоне камеры", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+        Text("Звук на телефоне камеры", color = foreground, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("Микрофон камеры", color = Color.White)
+                Text("Микрофон камеры", color = foreground)
                 Text("Передача звука в монитор", color = muted, fontSize = 12.sp)
             }
             Switch(checked = state.cameraMicEnabled, onCheckedChange = cameraMic)
@@ -323,7 +324,7 @@ private fun BabyCameraScreen(
             color = muted, fontSize = 12.sp, lineHeight = 18.sp)
     }
     Panel {
-        Text("Состояние камеры", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+        Text("Состояние камеры", color = foreground, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
         Detail("Режим", VideoQuality.fromWire(state.actualVideoQuality)?.title ?: "—")
         Detail("Ночной режим", if (state.nightMode) "Включён" else "Выключен")
         if (state.nightMode) {
@@ -360,20 +361,20 @@ private fun ParentMonitorScreen(
             Column(Modifier.padding(15.dp)) {
                 Text("Заряд камеры", color = muted, fontSize = 12.sp)
                 Text(state.remoteBattery?.let { "$it %${if (state.charging) " · зарядка" else ""}" } ?: "—",
-                    color = Color.White, fontWeight = FontWeight.Medium, fontSize = 17.sp)
+                    color = foreground, fontWeight = FontWeight.Medium, fontSize = 17.sp)
             }
         }
         Surface(modifier = Modifier.weight(1f), color = panel, shape = RoundedCornerShape(15.dp)) {
             Column(Modifier.padding(15.dp)) {
                 Text("Громкий звук", color = muted, fontSize = 12.sp)
                 Text(if (state.lastSoundAt > 0) "Был сигнал" else "Не обнаружен",
-                    color = Color.White, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+                    color = foreground, fontWeight = FontWeight.Medium, fontSize = 15.sp)
             }
         }
     }
 
     Panel {
-        Text("Видеопоток", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+        Text("Видеопоток", color = foreground, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
         Detail("Настройка камеры", VideoQuality.fromWire(state.videoQuality)?.title ?: "—")
         Detail("Активный режим", VideoQuality.fromWire(state.actualVideoQuality)?.title ?: "Измеряется…")
         Detail("Принимаемый поток", state.actualVideo.ifEmpty { "Нет кадров" })
@@ -388,7 +389,7 @@ private fun ParentMonitorScreen(
     }
 
     Panel {
-        Text("Просмотр и двусторонний звук", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+        Text("Просмотр и двусторонний звук", color = foreground, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
         IncomingAudioControls(state, "Слушать комнату ребёнка", speaker, playbackVolume)
         if (!state.cameraMicEnabled) {
             Text("Микрофон камеры отключён на втором телефоне.", color = coral, fontSize = 12.sp)
@@ -419,19 +420,19 @@ private fun ParentMonitorScreen(
                     talk(true)
                     try { tryAwaitRelease() } finally { talk(false) }
                 }
-            }) }, color = if (state.talking) Color(0xFF4DA78E) else teal,
+            }) }, color = if (state.talking) MaterialTheme.colorScheme.primaryContainer else teal,
             shape = RoundedCornerShape(16.dp)) {
             Row(Modifier.padding(17.dp), horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Mic, null, tint = base)
+                Icon(Icons.Default.Mic, null, tint = if (state.talking) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onPrimary)
                 Spacer(Modifier.width(8.dp))
-                Text(if (state.talking) "Микрофон включён" else "Говорить", color = base,
+                Text(if (state.talking) "Микрофон включён" else "Говорить", color = if (state.talking) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onPrimary,
                     fontWeight = FontWeight.SemiBold)
             }
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("Разговор без удерживания", color = Color.White)
+                Text("Разговор без удерживания", color = foreground)
                 Text("Можно одновременно слушать ребёнка", color = muted, fontSize = 12.sp)
             }
             Switch(checked = state.talking, onCheckedChange = talk, enabled = state.connected)
@@ -448,7 +449,7 @@ private fun IncomingAudioControls(
 ) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(title, color = Color.White)
+            Text(title, color = foreground)
             Text("Воспроизведение на этом телефоне", color = muted, fontSize = 12.sp)
         }
         Switch(checked = state.speakerEnabled, onCheckedChange = onSpeaker)
@@ -478,7 +479,7 @@ private fun SleepMusicPanel(
             Icon(Icons.Default.MusicNote, null, tint = teal)
             Spacer(Modifier.width(10.dp))
             Column {
-                Text("Музыка и звуки для сна", color = Color.White,
+                Text("Музыка и звуки для сна", color = foreground,
                     fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
                 Text("Воспроизводятся на телефоне камеры", color = muted, fontSize = 12.sp)
             }
@@ -490,15 +491,15 @@ private fun SleepMusicPanel(
                 Surface(onClick = {
                     onMusic(if (playing == sound) SleepSound.OFF else sound, minutes, volume.roundToInt())
                 }, enabled = enabled,
-                    color = if (playing == sound) Color(0xFF275247) else faint,
+                    color = if (playing == sound) MaterialTheme.colorScheme.primaryContainer else faint,
                     shape = RoundedCornerShape(12.dp)) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 13.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         Icon(if (playing == sound) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            null, tint = if (playing == sound) teal else muted)
+                            null, tint = if (playing == sound) MaterialTheme.colorScheme.onPrimaryContainer else muted)
                         Spacer(Modifier.width(10.dp))
-                        Text(sound.title, color = Color.White, modifier = Modifier.weight(1f))
-                        if (playing == sound) Text("Играет", color = teal, fontSize = 12.sp)
+                        Text(sound.title, color = if (playing == sound) MaterialTheme.colorScheme.onPrimaryContainer else foreground, modifier = Modifier.weight(1f))
+                        if (playing == sound) Text("Играет", color = MaterialTheme.colorScheme.onPrimaryContainer, fontSize = 12.sp)
                     }
                 }
             }

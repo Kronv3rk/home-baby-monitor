@@ -6,13 +6,15 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.ui.graphics.Color
+import androidx.compose.runtime.SideEffect
+import androidx.core.view.WindowCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
@@ -150,14 +152,18 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         setContent {
             val state by MonitorBus.state.collectAsStateWithLifecycle()
-            MaterialTheme(colorScheme = darkColorScheme(
-                background = base, surface = panel,
-                primary = teal, onPrimary = Color(0xFF081920),
-                secondary = muted, onSurface = Color.White,
-                error = coral
-            )) {
+            val dark = isSystemInDarkTheme()
+            val colors = remember(dark) { monitorColorScheme(dark) }
+            SideEffect {
+                WindowCompat.getInsetsController(window, window.decorView).apply {
+                    isAppearanceLightStatusBars = !dark
+                    isAppearanceLightNavigationBars = !dark
+                }
+            }
+            MaterialTheme(colorScheme = colors) {
                 val canShareCrashReport = remember { CrashDiagnostics.available(this@MainActivity) }
                 MonitorScreen(state,
                     crashAvailable = canShareCrashReport,

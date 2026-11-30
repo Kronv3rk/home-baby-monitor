@@ -29,7 +29,7 @@ internal fun Panel(content: @Composable ColumnScope.() -> Unit) {
 @Composable
 internal fun StatusHeader(title: String, state: MonitorState) {
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Text(title, color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.SemiBold)
+        Text(title, color = foreground, fontSize = 27.sp, fontWeight = FontWeight.SemiBold)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(Modifier.size(8.dp).background(
                 if (state.connected) teal else if (state.error.isNotBlank()) coral else muted,
@@ -50,7 +50,7 @@ internal fun ActionCard(icon: ImageVector, title: String, subtitle: String, onCl
             }
             Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 19.sp)
+                Text(title, color = foreground, fontWeight = FontWeight.SemiBold, fontSize = 19.sp)
                 Text(subtitle, color = muted, fontSize = 13.sp)
             }
             Icon(Icons.Default.ChevronRight, null, tint = muted)
@@ -62,6 +62,6 @@ internal fun ActionCard(icon: ImageVector, title: String, subtitle: String, onCl
 internal fun Detail(label: String, value: String) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
         Text(label, color = muted, fontSize = 13.sp)
-        Text(value, color = Color.White, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+        Text(value, color = foreground, fontWeight = FontWeight.Medium, fontSize = 13.sp)
     }
 }

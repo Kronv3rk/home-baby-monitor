@@ -74,7 +74,7 @@ internal fun VideoPane(
             (cameraPreview && state.actualVideo.isEmpty())) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 if (!cameraPreview) {
-                    Icon(Icons.Default.WifiOff, null, tint = muted, modifier = Modifier.size(30.dp))
+                    Icon(Icons.Default.WifiOff, null, tint = Color(0xFFABB9C6), modifier = Modifier.size(30.dp))
                     Spacer(Modifier.height(7.dp))
                 }
                 Text(if (cameraPreview) "Запускаем предпросмотр…" else "Нет видеосигнала",
