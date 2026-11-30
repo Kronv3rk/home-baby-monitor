@@ -93,7 +93,6 @@ class MonitorService : Service() {
     private var wifiRetry: Runnable? = null
     private var mediaStarted = false
     private val iceConnected = AtomicBoolean(false)
-    private val firstVideoFrameReceived = AtomicBoolean(false)
     private var wakeLease: SessionWakeLease? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var multicastLock: WifiManager.MulticastLock? = null
@@ -294,7 +293,6 @@ class MonitorService : Service() {
         }
         running.set(true)
         iceConnected.set(false)
-        firstVideoFrameReceived.set(false)
         incidentAlarm.observe(null, SystemClock.elapsedRealtime())
         captureRepairPending = false
         mediaStarted = false
@@ -494,7 +492,6 @@ class MonitorService : Service() {
             if (role == Role.PARENT) {
                 if (firstTransition) {
                     watchdog.connected(SystemClock.elapsedRealtime())
-                    firstVideoFrameReceived.set(false)
                     incidentAlarm.observe(null, SystemClock.elapsedRealtime())
                     MonitorBus.mutate { it.copy(connected = false, incidentTitle = "",
                         incidentAcknowledged = false,
@@ -507,7 +504,6 @@ class MonitorService : Service() {
             }
         } else {
             iceConnected.set(false)
-            firstVideoFrameReceived.set(false)
             if (role == Role.PARENT) watchdog.disconnected(SystemClock.elapsedRealtime())
             engine?.setTalking(false)
             MonitorBus.mutate { it.copy(connected = false, talking = false, status = "Проверяем связь…") }
@@ -517,8 +513,21 @@ class MonitorService : Service() {
     private fun onVideoFrameReceived() {
         if (!running.get() || role != Role.PARENT || !iceConnected.get() || MonitorBus.state.value.audioOnly) return
         watchdog.videoFrame(SystemClock.elapsedRealtime())
-        if (firstVideoFrameReceived.compareAndSet(false, true)) {
-            MonitorBus.mutate { it.copy(connected = true, status = "Видео идёт", error = "") }
+        if (!MonitorBus.state.value.connected) syncVideoPresentation()
+    }
+
+    private fun syncVideoPresentation() {
+        MonitorBus.mutate { state ->
+            if (!running.get() || role != Role.PARENT || state.audioOnly || !iceConnected.get()) state
+            else when (watchdog.videoStatus(SystemClock.elapsedRealtime())) {
+                SessionWatchdog.VideoStatus.LIVE ->
+                    if (state.incidentTitle.isNotBlank() || state.connected) state
+                    else state.copy(connected = true, status = "Видео идёт")
+                SessionWatchdog.VideoStatus.STALE ->
+                    state.copy(connected = false, actualVideo = "", videoTiming = "",
+                        status = if (state.incidentTitle.isBlank()) "Видео задерживается" else state.status)
+                else -> state
+            }
         }
     }
 
@@ -536,7 +545,6 @@ class MonitorService : Service() {
         if (!running.get()) return
         pipe = null
         iceConnected.set(false)
-        firstVideoFrameReceived.set(false)
         engine?.setTalking(false)
         if (role == Role.PARENT) watchdog.disconnected(SystemClock.elapsedRealtime())
         engine?.closePeer()
@@ -559,7 +567,6 @@ class MonitorService : Service() {
                 val audio = message == "MODE:AUDIO"
                 if (MonitorBus.state.value.audioOnly != audio) {
                     watchdog.setAudioOnly(audio, SystemClock.elapsedRealtime())
-                    firstVideoFrameReceived.set(false)
                     MonitorBus.mutate { it.copy(audioOnly = audio, connected = false,
                         audioLevel = null, actualVideo = "", networkVideo = "", videoTiming = "",
                         remoteCameraFault = false, status = if (audio) "Ожидаем звук…" else "Ожидаем видео…") }
@@ -580,7 +587,9 @@ class MonitorService : Service() {
                 MonitorBus.mutate { it.copy(remoteCameraFault = false) }
             role == Role.PARENT && message.startsWith("LOCAL_RECEIVED:") -> {
                 val measured = message.removePrefix("LOCAL_RECEIVED:")
-                if (measured.length <= 60) MonitorBus.mutate { it.copy(actualVideo = measured) }
+                if (measured.length <= 60) MonitorBus.mutate {
+                    if (it.audioOnly || !it.connected) it else it.copy(actualVideo = measured)
+                }
             }
             role == Role.PARENT && message.startsWith("NIGHT_EFFECT:") -> {
                 val payload = message.removePrefix("NIGHT_EFFECT:")
@@ -821,28 +830,24 @@ class MonitorService : Service() {
                 val shouldNotify = incidentAlarm.observe(issue, now)
                 if (issue == null && previous != null) {
                     getSystemService(NotificationManager::class.java).cancel(401)
-                    MonitorBus.mutate { it.copy(incidentTitle = "", incidentAcknowledged = false) }
+                    MonitorBus.mutate { it.copy(incidentTitle = "", incidentAcknowledged = false,
+                        error = if (it.error == incidentDetails(previous)) "" else it.error,
+                        status = if (it.audioOnly && it.connected) "Звук поступает" else it.status) }
                 } else if (issue != null && (previous != issue || shouldNotify)) {
-                    val (title, details) = when (issue) {
-                        "NEVER_CONNECTED" -> "Камера не подключилась" to
-                            "Проверьте Wi-Fi и включённый режим камеры на втором телефоне."
-                        "CONNECTION_LOST" -> "Соединение с камерой потеряно" to
-                            "Подключение не восстановилось. Проверьте телефоны и сеть."
-                        "HEARTBEAT_MISSING" -> "Нет ответа от камеры" to
-                            "Служебные сигналы перестали поступать. Проверяем соединение."
-                        "AUDIO_MISSING" -> "Звук не поступает" to
-                            "Соединение есть, но новые аудиопакеты не поступают."
-                        "VIDEO_MISSING" -> "Изображение остановилось" to
-                            "Соединение есть, но новые видеокадры не поступают."
-                        "CAMERA_FAULT" -> "Не удалось восстановить съёмку" to
-                            "На телефоне камеры остановилась передача кадров."
-                        else -> "Микрофон камеры не работает" to
-                            "С телефона камеры перестали поступать отсчёты микрофона."
+                    val title = when (issue) {
+                        "NEVER_CONNECTED" -> "Камера не подключилась"
+                        "CONNECTION_LOST" -> "Соединение с камерой потеряно"
+                        "HEARTBEAT_MISSING" -> "Нет ответа от камеры"
+                        "AUDIO_MISSING" -> "Звук не поступает"
+                        "VIDEO_MISSING" -> "Изображение остановилось"
+                        "CAMERA_FAULT" -> "Не удалось восстановить съёмку"
+                        else -> "Микрофон камеры не работает"
                     }
+                    val details = incidentDetails(issue)
                     MonitorBus.mutate { it.copy(
                         incidentTitle = title,
                         incidentAcknowledged = incidentAlarm.isAcknowledged(),
-                        connected = if (issue == "AUDIO_MISSING") false else it.connected,
+                        connected = if (issue in setOf("VIDEO_MISSING", "AUDIO_MISSING", "HEARTBEAT_MISSING", "CONNECTION_LOST", "CAMERA_FAULT")) false else it.connected,
                         audioLevel = if (issue == "AUDIO_MISSING") null else it.audioLevel,
                         status = if (issue == "MICROPHONE_STALLED") it.status else title,
                         error = details
@@ -853,8 +858,19 @@ class MonitorService : Service() {
                         connector?.forceReconnect()
                     }
                 }
+                syncVideoPresentation()
             }
         } catch (e: Exception) { Log.w("MonitorService", "Periodic check failed", e) }
+    }
+
+    private fun incidentDetails(issue: String): String = when (issue) {
+        "NEVER_CONNECTED" -> "Проверьте Wi-Fi и включённый режим камеры на втором телефоне."
+        "CONNECTION_LOST" -> "Подключение не восстановилось. Проверьте телефоны и сеть."
+        "HEARTBEAT_MISSING" -> "Служебные сигналы перестали поступать. Проверяем соединение."
+        "AUDIO_MISSING" -> "Соединение есть, но новые аудиопакеты не поступают."
+        "VIDEO_MISSING" -> "Соединение есть, но новые видеокадры не поступают."
+        "CAMERA_FAULT" -> "На телефоне камеры остановилась передача кадров."
+        else -> "С телефона камеры перестали поступать отсчёты микрофона."
     }
 
     private fun setupNotifications() {

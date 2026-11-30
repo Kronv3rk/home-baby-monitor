@@ -11,6 +11,7 @@ class SessionWatchdog(
     private val reconnectTimeoutMillis: Long = 8_000
 ) {
     enum class Problem { NEVER_CONNECTED, CONNECTION_LOST, HEARTBEAT_MISSING, VIDEO_MISSING, AUDIO_MISSING }
+    enum class VideoStatus { INACTIVE, WAITING, LIVE, STALE }
 
     private var startedAt: Long? = null
     private var connectedAt: Long? = null
@@ -63,7 +64,19 @@ class SessionWatchdog(
     }
 
     @Synchronized fun videoFrame(nowMillis: Long) {
-        if (connectedAt != null) lastFrame = nowMillis
+        val since = mediaSince ?: return
+        if (connectedAt == null || audioOnly || nowMillis < since ||
+            nowMillis < (lastFrame ?: since)) return
+        lastFrame = nowMillis
+    }
+
+    /** Presentation freshness is intentionally shorter than the reconnect/alarm timeout. */
+    @Synchronized fun videoStatus(nowMillis: Long): VideoStatus {
+        val since = mediaSince ?: return VideoStatus.INACTIVE
+        if (connectedAt == null || audioOnly) return VideoStatus.INACTIVE
+        val frame = lastFrame
+        if (nowMillis - (frame ?: since) >= 3_000) return VideoStatus.STALE
+        return if (frame == null || nowMillis < frame) VideoStatus.WAITING else VideoStatus.LIVE
     }
 
     @Synchronized fun setAudioOnly(enabled: Boolean, nowMillis: Long) {

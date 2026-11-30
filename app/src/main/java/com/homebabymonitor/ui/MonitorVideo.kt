@@ -78,12 +78,17 @@ internal fun VideoPane(
         )
         if ((!cameraPreview && !state.connected) ||
             (cameraPreview && state.actualVideo.isEmpty())) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(
+                modifier = if (cameraPreview) Modifier else Modifier.matchParentSize().background(Color.Black),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
                 if (!cameraPreview) {
                     Icon(Icons.Default.WifiOff, null, tint = Color(0xFFABB9C6), modifier = Modifier.size(30.dp))
                     Spacer(Modifier.height(7.dp))
                 }
-                Text(if (cameraPreview) "Запускаем предпросмотр…" else "Нет видеосигнала",
+                Text(if (cameraPreview) "Запускаем предпросмотр…" else if (state.status == "Видео задерживается")
+                    "Видео задерживается" else "Нет видеосигнала",
                     color = Color.White, fontSize = 13.sp)
             }
         }
