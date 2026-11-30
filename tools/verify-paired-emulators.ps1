@@ -125,10 +125,10 @@ if ($systemHint) { tap $parent $systemHint; Start-Sleep 1 }
 & $adb -s $parent shell input keyevent 4
 [void](waitText $parent 'Видео идёт' 20)
 Write-Output 'PASS: fullscreen back preserves session'
-foreach($mode in @('yes','no')){
-  & $adb -s $parent shell cmd uimode night $mode
+foreach($nightMode in @('yes','no')){
+  & $adb -s $parent shell cmd uimode night $nightMode
   [void](waitText $parent 'Видео идёт' 20)
-  Write-Output "PASS: theme change $mode preserves stream"
+  Write-Output "PASS: theme change $nightMode preserves stream"
 }
 & $adb -s $baby shell input keyevent 223
 & $adb -s $parent shell input keyevent 223
