@@ -1,5 +1,6 @@
 package com.homebabymonitor.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -12,6 +13,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -26,6 +28,8 @@ import com.homebabymonitor.MonitorBus
 import com.homebabymonitor.MonitorState
 import com.homebabymonitor.Role
 import com.homebabymonitor.core.LocalAddress
+import com.homebabymonitor.core.MonitorBackAction
+import com.homebabymonitor.core.monitorBackAction
 import com.homebabymonitor.core.PairingCode
 import com.homebabymonitor.core.PairingLink
 import com.homebabymonitor.core.SleepSound
@@ -53,6 +57,7 @@ internal fun MonitorScreen(
     startParent: (String, String) -> Unit,
     scanQr: () -> Unit,
     stop: () -> Unit,
+    backgroundSession: () -> Unit,
     talk: (Boolean) -> Unit,
     night: (Boolean) -> Unit,
     torch: (Boolean) -> Unit,
@@ -65,13 +70,32 @@ internal fun MonitorScreen(
     acknowledgeAlert: () -> Unit
 ) {
     val context = LocalContext.current
-    var fullscreen by remember { mutableStateOf(false) }
-    LaunchedEffect(state.role) { if (state.role != Role.PARENT) fullscreen = false }
+    var fullscreen by rememberSaveable { mutableStateOf(false) }
+    var legalDocument by rememberSaveable { mutableStateOf<String?>(null) }
+    var showManual by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(state.role) {
+        if (state.role != Role.PARENT) fullscreen = false
+        if (state.role != null) showManual = false
+    }
+    val backAction = monitorBackAction(
+        documentOpen = legalDocument != null,
+        fullscreen = state.role == Role.PARENT && fullscreen,
+        manualPairing = state.role == null && showManual,
+        activeSession = state.role != null
+    )
+    BackHandler(enabled = backAction != MonitorBackAction.SYSTEM) {
+        when (backAction) {
+            MonitorBackAction.CLOSE_DOCUMENT -> legalDocument = null
+            MonitorBackAction.CLOSE_FULLSCREEN -> fullscreen = false
+            MonitorBackAction.CLOSE_MANUAL_PAIRING -> showManual = false
+            MonitorBackAction.BACKGROUND_SESSION -> backgroundSession()
+            MonitorBackAction.SYSTEM -> Unit
+        }
+    }
     if (state.role == Role.PARENT && fullscreen) {
         FullscreenMonitor(state, onClose = { fullscreen = false })
         return
     }
-    var legalDocument by remember { mutableStateOf<String?>(null) }
     Column(Modifier.fillMaxSize().background(base).statusBarsPadding().navigationBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 14.dp),
             verticalAlignment = Alignment.CenterVertically) {
@@ -119,7 +143,7 @@ internal fun MonitorScreen(
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)) {
             when (state.role) {
-                null -> WelcomeScreen(startBaby, startParent, scanQr)
+                null -> WelcomeScreen(startBaby, startParent, scanQr, showManual) { showManual = it }
                 Role.BABY -> BabyCameraScreen(state, stop, quality, cameraMic,
                     speaker, playbackVolume, music, musicVolume)
                 Role.PARENT -> ParentMonitorScreen(state, stop, talk, night, torch,
@@ -175,8 +199,10 @@ internal fun MonitorScreen(
 }
 
 @Composable
-private fun WelcomeScreen(startBaby: () -> Unit, startParent: (String, String) -> Unit, scanQr: () -> Unit) {
-    var showManual by remember { mutableStateOf(false) }
+private fun WelcomeScreen(
+    startBaby: () -> Unit, startParent: (String, String) -> Unit, scanQr: () -> Unit,
+    showManual: Boolean, onShowManualChange: (Boolean) -> Unit
+) {
     var pin by remember { mutableStateOf("") }
     var ip by remember { mutableStateOf("") }
     Text("Подключение", fontWeight = FontWeight.SemiBold,
@@ -195,7 +221,7 @@ private fun WelcomeScreen(startBaby: () -> Unit, startParent: (String, String) -
             Spacer(Modifier.width(10.dp))
             Text("Сканировать QR-код")
         }
-        TextButton(onClick = { showManual = !showManual }) {
+        TextButton(onClick = { onShowManualChange(!showManual) }) {
             Text(if (showManual) "Скрыть ручное подключение" else "Ввести код вручную")
         }
         if (showManual) {

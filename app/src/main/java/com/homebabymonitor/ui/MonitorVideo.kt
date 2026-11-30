@@ -3,7 +3,6 @@ package com.homebabymonitor.ui
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -14,6 +13,7 @@ import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -117,8 +117,7 @@ internal fun VideoPane(
 @Composable
 internal fun FullscreenMonitor(state: MonitorState, onClose: () -> Unit) {
     val activity = LocalContext.current.findActivity()
-    var crop by remember { mutableStateOf(false) }
-    BackHandler(onBack = onClose)
+    var crop by rememberSaveable { mutableStateOf(false) }
     DisposableEffect(activity) {
         val window = activity?.window
         val controller = window?.let { WindowInsetsControllerCompat(it, it.decorView) }

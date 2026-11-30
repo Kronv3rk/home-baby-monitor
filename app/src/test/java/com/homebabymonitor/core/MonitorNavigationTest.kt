@@ -1,0 +1,29 @@
+package com.homebabymonitor.core
+
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class MonitorNavigationTest {
+    @Test fun dismissesLegalDocumentFirst() {
+        assertEquals(MonitorBackAction.CLOSE_DOCUMENT,
+            monitorBackAction(documentOpen = true, fullscreen = true, manualPairing = true, activeSession = true))
+    }
+
+    @Test fun closesFullscreenBeforeBackgroundingActiveSession() {
+        assertEquals(MonitorBackAction.CLOSE_FULLSCREEN,
+            monitorBackAction(fullscreen = true, activeSession = true))
+    }
+
+    @Test fun closesManualPairingBeforeLeavingHome() {
+        assertEquals(MonitorBackAction.CLOSE_MANUAL_PAIRING,
+            monitorBackAction(manualPairing = true))
+    }
+
+    @Test fun backgroundsActiveSessionInsteadOfStoppingIt() {
+        assertEquals(MonitorBackAction.BACKGROUND_SESSION, monitorBackAction(activeSession = true))
+    }
+
+    @Test fun allowsSystemNavigationFromIdleHome() {
+        assertEquals(MonitorBackAction.SYSTEM, monitorBackAction())
+    }
+}

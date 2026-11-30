@@ -178,6 +178,7 @@ class MainActivity : ComponentActivity() {
                     startParent = { ip, pin -> startSession(Role.PARENT, ip, pin) },
                     scanQr = { scanQr() },
                     stop = { sendCommand(MonitorService.ACTION_STOP) },
+                    backgroundSession = { moveTaskToBack(true) },
                     acknowledgeAlert = { sendCommand(MonitorService.ACTION_ACK_ALERT) },
                     talk = { on -> sendCommand(MonitorService.ACTION_TALK, on) },
                     night = { on -> sendCommand(MonitorService.ACTION_NIGHT, on) },
