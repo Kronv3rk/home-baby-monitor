@@ -15,7 +15,7 @@ class ParentConnector(
     private val onDisconnected: () -> Unit,
     private val onStatus: (String) -> Unit,
     private val onPairingFailed: () -> Unit = {},
-    private val localBindIp: String? = null,
+    private val localBindIp: () -> String? = { null },
     private val onBusy: () -> Unit = {}
 ) {
     private val running = AtomicBoolean(false)
@@ -34,12 +34,14 @@ class ParentConnector(
         var lastIp = ipOverride.trim()
         while (running.get()) {
             try {
+                val sourceIp = localBindIp()
+                if (!running.get()) break
                 if (lastIp.isBlank()) {
                     onStatus("Ищем камеру в домашней сети…")
                     lastIp = discoverBaby().orEmpty()
                     if (lastIp.isBlank()) continue
                 }
-                connect(lastIp)
+                connect(lastIp, sourceIp)
             } catch (_: Exception) {
                 if (running.get()) onStatus("Связь потеряна. Переподключаемся…")
             } finally {
@@ -54,12 +56,12 @@ class ParentConnector(
         }
     }
 
-    private fun connect(ip: String) {
+    private fun connect(ip: String, sourceIp: String?) {
         var connected = false
         try {
             onStatus("Подключаемся к $ip…")
             Socket().use { socket ->
-                if (localBindIp != null) socket.bind(InetSocketAddress(localBindIp, 0))
+                if (sourceIp != null) socket.bind(InetSocketAddress(sourceIp, 0))
                 socket.connect(InetSocketAddress(ip, LocalPorts.SIGNAL), 2_700)
                 socket.tcpNoDelay = true
                 socket.soTimeout = 5_000

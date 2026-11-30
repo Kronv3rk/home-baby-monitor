@@ -128,7 +128,7 @@ fun main() {
             val intruderRejectedAsBusy = CountDownLatch(1)
             val intruder = ParentConnector("127.0.0.1", code,
                 { _, _ -> intruderConnected.countDown() }, {}, {}, {},
-                localBindIp = "127.0.0.3",
+                localBindIp = { "127.0.0.3" },
                 onBusy = { intruderRejectedAsBusy.countDown() })
             intruder.start()
             try {

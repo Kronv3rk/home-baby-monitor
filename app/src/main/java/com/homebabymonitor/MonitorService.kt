@@ -37,6 +37,7 @@ import com.homebabymonitor.net.LocalIp
 import com.homebabymonitor.net.ParentConnector
 import com.homebabymonitor.net.SignalPipe
 import com.homebabymonitor.rtc.RtcEngine
+import java.io.IOException
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
@@ -313,12 +314,35 @@ class MonitorService : Service() {
         awaitLocalWifi(newRole, ip, pin)
     }
 
+    /** A Network handle becomes invalid after Wi-Fi disconnects, even if its IPv4 address is reused. */
+    @Synchronized private fun refreshWifiBinding(): String? {
+        if (!running.get()) return null
+        val route = LocalIp.route(this) ?: return null
+        val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        try {
+            if (manager.boundNetworkForProcess != route.network) {
+                if (!manager.bindProcessToNetwork(route.network)) return null
+                Log.i("MonitorService", "Rebound local Wi-Fi network")
+            }
+        } catch (e: Exception) {
+            Log.w("MonitorService", "Wi-Fi process binding unavailable", e)
+            return null
+        }
+        MonitorBus.mutate { it.copy(localIp = route.address) }
+        return route.address
+    }
+
+    @Synchronized private fun clearWifiBinding() {
+        try { (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).bindProcessToNetwork(null) }
+        catch (e: Exception) { Log.w("MonitorService", "Could not clear Wi-Fi binding", e) }
+    }
+
     private fun awaitLocalWifi(newRole: Role, ip: String, pin: String) {
         val attempt = object : Runnable {
             override fun run() {
                 if (!running.get() || mediaStarted) return
-                val route = LocalIp.route(this@MonitorService)
-                if (route == null) {
+                val address = refreshWifiBinding()
+                if (address == null) {
                     MonitorBus.mutate {
                         it.copy(localIp = "—", status = "Ожидание Wi-Fi",
                             error = "Подключите этот телефон к домашнему Wi-Fi. Камера запустится автоматически.")
@@ -327,20 +351,11 @@ class MonitorService : Service() {
                     return
                 }
                 mediaStarted = true
-                val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-                if (route.network != null) {
-                    try {
-                        if (!manager.bindProcessToNetwork(route.network))
-                            Log.w("MonitorService", "Wi-Fi present but process binding was rejected")
-                    } catch (e: Exception) {
-                        Log.w("MonitorService", "Wi-Fi process binding unavailable", e)
-                    }
-                }
                 MonitorBus.mutate {
-                    it.copy(localIp = route.address, error = "",
+                    it.copy(localIp = address, error = "",
                         status = if (newRole == Role.BABY) "Запускаем камеру" else "Подключаемся к камере")
                 }
-                startSession(newRole, ip, pin, route.address)
+                startSession(newRole, ip, pin, address)
             }
         }
         wifiRetry = attempt
@@ -428,7 +443,7 @@ class MonitorService : Service() {
                     MonitorBus.mutate { it.copy(error = "Код подключения не подошёл") }
                     stopSelf()
                 },
-                localBindIp = wifiIp,
+                localBindIp = { refreshWifiBinding() ?: throw IOException("Wi-Fi route unavailable") },
                 onBusy = {
                     MonitorBus.mutate { it.copy(error = "Камера уже подключена к другому телефону") }
                     stopSelf()
@@ -907,8 +922,7 @@ class MonitorService : Service() {
         try { if (wifiLock?.isHeld == true) wifiLock?.release() } catch (_: Exception) {}
         try { if (multicastLock?.isHeld == true) multicastLock?.release() } catch (_: Exception) {}
         restoreAudioOutput()
-        try { (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).bindProcessToNetwork(null) }
-        catch (_: Exception) {}
+        clearWifiBinding()
         role = null
         MonitorBus.state.value = MonitorState(error = MonitorBus.state.value.error)
         super.onDestroy()
