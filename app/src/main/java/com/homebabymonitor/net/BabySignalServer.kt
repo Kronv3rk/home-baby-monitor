@@ -23,7 +23,8 @@ class BabySignalServer(
     private val onConnected: (SignalPipe, String) -> Unit,
     private val onMessage: (WireMessage) -> Unit,
     private val onDisconnected: () -> Unit,
-    private val onError: (String) -> Unit
+    private val onError: (String) -> Unit,
+    private val clock: () -> Long = { SystemClock.elapsedRealtime() }
 ) {
     private val running = AtomicBoolean(false)
     private val sessionLock = Any()
@@ -42,7 +43,6 @@ class BabySignalServer(
 
     fun hasFailed(): Boolean = failed
     @Volatile private var activePipe: SignalPipe? = null
-    private var activeClientAddress: String? = null
 
     private fun limiterFor(socket: Socket): PinRateLimiter {
         val address = socket.inetAddress.hostAddress.orEmpty()
@@ -103,7 +103,7 @@ class BabySignalServer(
             socket.soTimeout = 5_000
             pipe = SignalPipe(socket)
 
-            if (!limiter.mayTry(SystemClock.elapsedRealtime())) {
+            if (!limiter.mayTry(clock())) {
                 pipe.send(WireMessage.Reject)
                 return
             }
@@ -115,22 +115,19 @@ class BabySignalServer(
             pipe.enableSecure(pin, "$clientNonce.$serverNonce", isServer = true)
 
             if (pipe.read() != WireMessage.Proof) {
-                limiter.failed(SystemClock.elapsedRealtime())
+                limiter.failed(clock())
                 return
             }
             limiter.succeeded()
             val clientAddress = socket.inetAddress.hostAddress.orEmpty()
             val accepted = synchronized(sessionLock) {
                 if (!running.get()) false
-                else if (activePipe != null && activeClientAddress != clientAddress) {
+                else if (activePipe != null) {
                     pipe.send(WireMessage.Busy)
                     false
                 } else if (pipe.send(WireMessage.Accept)) {
-                    val previous = activePipe
                     activePipe = pipe
-                    activeClientAddress = clientAddress
                     authorized = true
-                    previous?.close()
                     true
                 } else false
             }
@@ -145,14 +142,13 @@ class BabySignalServer(
                 ) onMessage(message)
             }
         } catch (_: Exception) {
-            if (!authorized && running.get()) limiter.failed(SystemClock.elapsedRealtime())
+            if (!authorized && running.get()) limiter.failed(clock())
         } finally {
             pipe?.close()
             if (authorized) {
                 val wasActive = synchronized(sessionLock) {
                     if (activePipe === pipe) {
                         activePipe = null
-                        activeClientAddress = null
                         true
                     } else false
                 }
@@ -167,7 +163,6 @@ class BabySignalServer(
             server?.let { runCatching { it.close() } }
             activePipe?.close()
             activePipe = null
-            activeClientAddress = null
         }
         openSockets.forEach { runCatching { it.close() } }
         workers.shutdownNow()

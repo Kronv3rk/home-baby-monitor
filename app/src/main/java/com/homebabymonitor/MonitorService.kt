@@ -63,6 +63,7 @@ class MonitorService : Service() {
         const val ACTION_MUSIC_VOLUME = "com.homebabymonitor.MUSIC_VOLUME"
         const val ACTION_MUSIC = "com.homebabymonitor.MUSIC"
         const val ACTION_ACK_ALERT = "com.homebabymonitor.ACK_ALERT"
+        const val ACTION_REVOKE_ACCESS = "com.homebabymonitor.REVOKE_ACCESS"
         const val EXTRA_INCIDENT_TOKEN = "incident_token"
         const val EXTRA_PROFILE = "profile"
         const val EXTRA_SOUND = "sound"
@@ -205,6 +206,7 @@ class MonitorService : Service() {
                 }
                 if (!running.get()) stopSelf(startId)
             }
+            ACTION_REVOKE_ACCESS -> revokeParentAccess()
             ACTION_STOP -> { stopSelf(); return START_NOT_STICKY }
         }
         return START_NOT_STICKY
@@ -449,7 +451,31 @@ class MonitorService : Service() {
         }
     }
 
-    // Only the network transport is recreated. The media engine and pairing code belong to the session.
+    /** Local user action; rotate the secret only after retiring all old transports. */
+    private fun revokeParentAccess() {
+        if (!running.get() || role != Role.BABY) return
+        val revoke = Runnable {
+            synchronized(babyNetworkLock) {
+                if (!running.get() || role != Role.BABY) return@synchronized
+                val oldCode = MonitorBus.state.value.pairingPin
+                val newCode = generateSequence { PairingCode.generate() }.first { it != oldCode }
+                stopBabyTransport()
+                onSignalDisconnected()
+                if (torchOn) updateTorch(false)
+                sleepPlayer.stop()
+                MonitorBus.mutate { it.copy(pairingPin = newCode, remoteIp = "",
+                    connected = false, talking = false, musicSound = "OFF",
+                    musicRemainingSeconds = 0, error = "",
+                    status = "Ожидание родительского телефона") }
+            }
+            if (running.get() && mediaStarted) updateBabyTransport(refreshWifiBinding())
+        }
+        val worker = ticker
+        if (worker == null) revoke.run()
+        else try { worker.execute(revoke) } catch (_: java.util.concurrent.RejectedExecutionException) {}
+    }
+
+    // Only the network transport is recreated on Wi-Fi changes; the code belongs to the session.
     private fun updateBabyTransport(route: WifiRoute?) = synchronized(babyNetworkLock) {
         if (!running.get() || role != Role.BABY) return@synchronized
         val usable = route?.takeIf { LocalAddress.isPrivateIpv4(it.address) }

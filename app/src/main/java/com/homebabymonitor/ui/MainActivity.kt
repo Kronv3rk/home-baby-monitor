@@ -199,6 +199,7 @@ class MainActivity : ComponentActivity() {
                     startParent = { ip, pin -> startSession(Role.PARENT, ip, pin) },
                     scanQr = { scanQr() },
                     stop = { sendCommand(MonitorService.ACTION_STOP) },
+                    revokeAccess = { sendCommand(MonitorService.ACTION_REVOKE_ACCESS) },
                     backgroundSession = { moveTaskToBack(true) },
                     acknowledgeAlert = { token -> sendCommand(MonitorService.ACTION_ACK_ALERT, incidentToken = token) },
                     talk = { on -> sendCommand(MonitorService.ACTION_TALK, on) },
