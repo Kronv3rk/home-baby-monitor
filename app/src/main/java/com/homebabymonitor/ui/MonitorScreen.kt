@@ -54,10 +54,12 @@ internal fun MonitorScreen(
     state: MonitorState,
     crashAvailable: Boolean,
     shareCrash: () -> Unit,
+    shareDiagnostics: () -> Unit,
     startBaby: (Boolean) -> Unit,
     startParent: (String, String) -> Unit,
     scanQr: () -> Unit,
     stop: () -> Unit,
+    revokeAccess: () -> Unit,
     backgroundSession: () -> Unit,
     talk: (Boolean) -> Unit,
     night: (Boolean) -> Unit,
@@ -69,7 +71,7 @@ internal fun MonitorScreen(
     playbackVolume: (Int) -> Unit,
     music: (SleepSound, Int, Int) -> Unit,
     musicVolume: (Int) -> Unit,
-    acknowledgeAlert: () -> Unit
+    acknowledgeAlert: (String) -> Unit
 ) {
     val context = LocalContext.current
     var fullscreen by rememberSaveable { mutableStateOf(false) }
@@ -125,10 +127,10 @@ internal fun MonitorScreen(
                             fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     }
                     Text(if (state.incidentAcknowledged)
-                        "Предупреждение подтверждено. Проверка соединения продолжается."
-                        else "Если проблема сохраняется, предупреждение повторится через минуту.",
+                        "Подтверждено. Проверка продолжается."
+                        else "Неподтверждённые предупреждения повторяются каждую минуту.",
                         color = MaterialTheme.colorScheme.onErrorContainer, fontSize = 12.sp, lineHeight = 18.sp)
-                    if (!state.incidentAcknowledged) TextButton(onClick = acknowledgeAlert,
+                    if (!state.incidentAcknowledged) TextButton(onClick = { acknowledgeAlert(state.incidentToken) },
                         colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onErrorContainer)) {
                         Text("Подтвердить")
                     }
@@ -153,7 +155,7 @@ internal fun MonitorScreen(
             verticalArrangement = Arrangement.spacedBy(18.dp)) {
             when (state.role) {
                 null -> WelcomeScreen(startBaby, startParent, scanQr, showManual) { showManual = it }
-                Role.BABY -> BabyCameraScreen(state, stop, quality, changeVideoMode, cameraMic,
+                Role.BABY -> BabyCameraScreen(state, stop, revokeAccess, quality, changeVideoMode, cameraMic,
                     speaker, playbackVolume, music, musicVolume)
                 Role.PARENT -> ParentMonitorScreen(state, stop, talk, night, torch,
                     speaker, playbackVolume, music, musicVolume, onFullscreen = if (canFullscreen) ({ fullscreen = true }) else null)
@@ -171,6 +173,7 @@ internal fun MonitorScreen(
                     Text("Лицензии", fontSize = 12.sp)
                 }
             }
+            TextButton(onClick = shareDiagnostics) { Text("Экспорт диагностики") }
             if (crashAvailable) {
                 TextButton(onClick = shareCrash) { Text("Отправить отчёт о последнем сбое") }
             }
@@ -251,13 +254,14 @@ private fun WelcomeScreen(
 
 @Composable
 private fun BabyCameraScreen(
-    state: MonitorState, stop: () -> Unit, quality: (VideoQuality) -> Unit,
+    state: MonitorState, stop: () -> Unit, revokeAccess: () -> Unit, quality: (VideoQuality) -> Unit,
     changeVideoMode: (Boolean) -> Unit,
     cameraMic: (Boolean) -> Unit, speaker: (Boolean) -> Unit,
     playbackVolume: (Int) -> Unit,
     music: (SleepSound, Int, Int) -> Unit, musicVolume: (Int) -> Unit
 ) {
     var revealPairing by remember { mutableStateOf(false) }
+    var confirmRevoke by remember { mutableStateOf(false) }
     LaunchedEffect(state.connected) { if (state.connected) revealPairing = false }
     val showPairing = com.homebabymonitor.core.PairingVisibility.show(state.connected, revealPairing)
     StatusHeader(if (state.audioOnly) "Рация" else "Камера", state)
@@ -298,6 +302,20 @@ private fun BabyCameraScreen(
             }
         }
         Detail("IP-адрес", state.localIp)
+        TextButton(onClick = { confirmRevoke = true }, enabled = state.pairingPin.isNotBlank()) {
+            Text("Сбросить доступ")
+        }
+    }
+    if (confirmRevoke) {
+        AlertDialog(
+            onDismissRequest = { confirmRevoke = false },
+            title = { Text("Сбросить доступ?") },
+            text = { Text("Монитор отключится. Для нового подключения нужен новый код или QR.") },
+            confirmButton = {
+                TextButton(onClick = { confirmRevoke = false; revokeAccess() }) { Text("Сбросить") }
+            },
+            dismissButton = { TextButton(onClick = { confirmRevoke = false }) { Text("Отмена") } }
+        )
     }
 
     if (!state.audioOnly) ExpandablePanel("Качество видео", Icons.Default.Settings) {
@@ -360,6 +378,17 @@ private fun ParentMonitorScreen(
         VideoPane(state, cameraPreview = false,
             modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(22.dp)),
             onExpand = onFullscreen)
+    }
+    if (!state.audioOnly) {
+        val audioStatus = state.audioStatus
+        val text = when (audioStatus) {
+            com.homebabymonitor.core.SessionWatchdog.AudioStatus.LIVE -> "Звук поступает"
+            com.homebabymonitor.core.SessionWatchdog.AudioStatus.STALE -> "Звук задерживается"
+            com.homebabymonitor.core.SessionWatchdog.AudioStatus.DISABLED -> "Микрофон выключен"
+            else -> "Ожидаем звук…"
+        }
+        Text(text, color = if (audioStatus == com.homebabymonitor.core.SessionWatchdog.AudioStatus.STALE) coral else muted,
+            fontSize = 13.sp)
     }
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Surface(modifier = Modifier.weight(1f), color = panel, shape = RoundedCornerShape(15.dp)) {
@@ -451,7 +480,8 @@ private fun AudioMonitorPane(state: MonitorState) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Icon(Icons.Default.Mic, contentDescription = null, tint = if (state.connected) teal else muted,
                 modifier = Modifier.size(32.dp))
-            Text(if (!state.connected) "Ожидаем звук…" else if (!state.speakerEnabled) "Звук отключён на мониторе" else "Звук поступает",
+            Text(if (state.audioStatus == com.homebabymonitor.core.SessionWatchdog.AudioStatus.STALE) "Звук задерживается"
+                else if (!state.connected) "Ожидаем звук…" else if (!state.speakerEnabled) "Звук отключён на мониторе" else "Звук поступает",
                 color = foreground, fontWeight = FontWeight.Medium)
         }
         val level = state.audioLevel

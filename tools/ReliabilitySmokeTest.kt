@@ -18,15 +18,16 @@ fun main() {
     check(capture.next(331_000) == CaptureRecoveryGate.Action.NONE)
 
     val alarms = IncidentAlarmController(reminderIntervalMillis = 60_000)
-    check(!alarms.observe(null, 0))
-    check(alarms.observe("VIDEO_MISSING", 100))
-    check(!alarms.observe("VIDEO_MISSING", 20_000))
-    check(alarms.observe("VIDEO_MISSING", 61_000))
-    alarms.acknowledge()
-    check(!alarms.observe("VIDEO_MISSING", 180_000))
-    check(alarms.observe("HEARTBEAT_MISSING", 180_001)) // new problem
-    check(!alarms.observe(null, 200_000))
-    check(alarms.observe("VIDEO_MISSING", 200_001)) // new incident
+    check(alarms.update(emptySet(), 0).due.isEmpty())
+    check(alarms.update(setOf("VIDEO_MISSING"), 100).due.isNotEmpty())
+    check(alarms.update(setOf("VIDEO_MISSING"), 20_000).due.isEmpty())
+    val reminder = alarms.update(setOf("VIDEO_MISSING"), 61_000)
+    check(reminder.due.isNotEmpty())
+    check(alarms.acknowledge(reminder.token))
+    check(alarms.update(setOf("VIDEO_MISSING"), 180_000).due.isEmpty())
+    check(alarms.update(setOf("HEARTBEAT_MISSING"), 180_001).due.isNotEmpty())
+    check(alarms.update(emptySet(), 200_000).due.isEmpty())
+    check(alarms.update(setOf("VIDEO_MISSING"), 200_001).due.isNotEmpty())
 
     val watchdog = SessionWatchdog(
         startupTimeoutMillis = 30_000,

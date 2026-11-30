@@ -402,7 +402,7 @@ class RtcEngine(
     }
 
     /** Incoming RTP packet count and optional audio level, without enabling the parent microphone. */
-    fun pollAudioStats(onResult: (Long, Float?) -> Unit) {
+    fun pollAudioStats(onResult: (String, Long, Float?) -> Unit) {
         if (role != Role.PARENT || closing.get()) return
         val connection = peer ?: return
         val generation = peerGeneration
@@ -416,7 +416,7 @@ class RtcEngine(
                 val packets = (audio.members["packetsReceived"] as? Number)?.toLong() ?: return@getStats
                 val level = (audio.members["audioLevel"] as? Number)?.toFloat()
                     ?.takeIf { it.isFinite() && it in 0f..1f }
-                onResult(packets, level)
+                onResult(audio.id, packets, level)
             }
         } catch (e: Exception) { Log.w("RtcEngine", "Audio transport stats unavailable", e) }
     }
