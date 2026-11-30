@@ -16,6 +16,7 @@ import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.*
 import android.util.Log
+import androidx.core.content.edit
 import com.homebabymonitor.core.PairingCode
 import com.homebabymonitor.core.VideoQuality
 import com.homebabymonitor.core.VideoEndpointLimit
@@ -124,7 +125,7 @@ class MonitorService : Service() {
             ACTION_QUALITY -> {
                 val value = intent.getStringExtra(EXTRA_PROFILE)?.let(VideoQuality::fromWire)
                 if (role == Role.BABY && !MonitorBus.state.value.audioOnly && value != null) {
-                    settings().edit().putString("camera-quality", value.name).apply()
+                    settings().edit { putString("camera-quality", value.name) }
                     engine?.setQuality(value)
                     MonitorBus.mutate { it.copy(videoQuality = value.name, actualVideoQuality = engine?.activeQuality()?.name.orEmpty()) }
                     engine?.sendControl("QUALITY_STATUS:${value.name}:${engine?.activeQuality()?.name.orEmpty()}")
@@ -136,14 +137,14 @@ class MonitorService : Service() {
             ACTION_CAMERA_MIC -> if (role == Role.BABY) {
                 val enabled = MonitorBus.state.value.audioOnly || intent.getBooleanExtra(EXTRA_VALUE, true)
                 engine?.setCameraMicrophone(enabled)
-                if (!MonitorBus.state.value.audioOnly) settings().edit().putBoolean("camera-microphone", enabled).apply()
+                if (!MonitorBus.state.value.audioOnly) settings().edit { putBoolean("camera-microphone", enabled) }
                 MonitorBus.mutate { it.copy(cameraMicEnabled = enabled) }
                 engine?.sendControl("MIC_STATUS:${if (enabled) 1 else 0}")
             }
             ACTION_SPEAKER -> if (role != null) {
                 val enabled = intent.getBooleanExtra(EXTRA_VALUE, true)
                 val key = if (role == Role.BABY) "baby-speaker" else "parent-speaker"
-                settings().edit().putBoolean(key, enabled).apply()
+                settings().edit { putBoolean(key, enabled) }
                 MonitorBus.mutate { it.copy(speakerEnabled = enabled) }
                 engine?.setPlayback(enabled, MonitorBus.state.value.playbackVolume)
             }
@@ -151,7 +152,7 @@ class MonitorService : Service() {
                 val volume = intent.getIntExtra(EXTRA_VOLUME, -1)
                 if (volume in 0..100) {
                     val key = if (role == Role.BABY) "baby-volume" else "parent-volume"
-                    settings().edit().putInt(key, volume).apply()
+                    settings().edit { putInt(key, volume) }
                     MonitorBus.mutate { it.copy(playbackVolume = volume) }
                     engine?.setPlayback(MonitorBus.state.value.speakerEnabled, volume)
                 }
@@ -196,12 +197,18 @@ class MonitorService : Service() {
     }
 
     private fun updateForegroundMode(newRole: Role, audioOnly: Boolean) {
-        val serviceType = if (newRole == Role.BABY && !audioOnly)
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-        else ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
         val notification = runningNotification(newRole, audioOnly)
-        if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIFY_RUNNING, notification, serviceType)
-        else startForeground(NOTIFY_RUNNING, notification)
+        when {
+            Build.VERSION.SDK_INT >= 30 -> {
+                val serviceType = if (newRole == Role.BABY && !audioOnly)
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                else ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                startForeground(NOTIFY_RUNNING, notification, serviceType)
+            }
+            Build.VERSION.SDK_INT >= 29 ->
+                startForeground(NOTIFY_RUNNING, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+            else -> startForeground(NOTIFY_RUNNING, notification)
+        }
     }
 
     /** Camera activation is only accepted locally while the activity is visible. */
@@ -598,7 +605,7 @@ class MonitorService : Service() {
                 val volume = message.removePrefix("MUSIC_VOLUME:").toIntOrNull()
                 if (volume != null && volume in 0..100) {
                     sleepPlayer.setVolume(volume)
-                    settings().edit().putInt("music-volume", volume).apply()
+                    settings().edit { putInt("music-volume", volume) }
                     MonitorBus.mutate { it.copy(musicVolume = volume) }
                 }
             }
@@ -822,7 +829,7 @@ class MonitorService : Service() {
                     }, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
                 builder.addAction(Notification.Action.Builder(
-                    android.R.drawable.ic_menu_close_clear_cancel,
+                    android.graphics.drawable.Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel),
                     "Подтвердить предупреждение", acknowledge
                 ).build())
             }
