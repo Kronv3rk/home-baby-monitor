@@ -17,6 +17,7 @@ import android.net.wifi.WifiManager
 import android.os.*
 import android.util.Log
 import androidx.core.content.edit
+import androidx.core.net.toUri
 import com.homebabymonitor.core.PairingCode
 import com.homebabymonitor.core.VideoQuality
 import com.homebabymonitor.core.VideoEndpointLimit
@@ -62,6 +63,7 @@ class MonitorService : Service() {
         const val ACTION_MUSIC_VOLUME = "com.homebabymonitor.MUSIC_VOLUME"
         const val ACTION_MUSIC = "com.homebabymonitor.MUSIC"
         const val ACTION_ACK_ALERT = "com.homebabymonitor.ACK_ALERT"
+        const val EXTRA_INCIDENT_TOKEN = "incident_token"
         const val EXTRA_PROFILE = "profile"
         const val EXTRA_SOUND = "sound"
         const val EXTRA_DURATION = "duration"
@@ -87,6 +89,7 @@ class MonitorService : Service() {
     private var ticker: ScheduledExecutorService? = null
     private val watchdog = SessionWatchdog()
     private val incidentAlarm = IncidentAlarmController()
+    private val incidentLock = Any()
     private var lastAudioReconnectAt: Long? = null
     private var audioReconnectAttempts = 0
     @Volatile private var captureRepairPending = false
@@ -194,10 +197,13 @@ class MonitorService : Service() {
                     }
                 }
             }
-            ACTION_ACK_ALERT -> {
-                incidentAlarm.acknowledge()
-                MonitorBus.mutate { it.copy(incidentAcknowledged = true) }
-                getSystemService(NotificationManager::class.java).cancel(401)
+            ACTION_ACK_ALERT -> synchronized(incidentLock) {
+                if (running.get() && role == Role.PARENT &&
+                    incidentAlarm.acknowledge(intent.getStringExtra(EXTRA_INCIDENT_TOKEN).orEmpty())) {
+                    MonitorBus.mutate { it.copy(incidentAcknowledged = true) }
+                    getSystemService(NotificationManager::class.java).cancel(401)
+                }
+                if (!running.get()) stopSelf(startId)
             }
             ACTION_STOP -> { stopSelf(); return START_NOT_STICKY }
         }
@@ -295,7 +301,7 @@ class MonitorService : Service() {
         }
         running.set(true)
         iceConnected.set(false)
-        incidentAlarm.observe(null, SystemClock.elapsedRealtime())
+        incidentAlarm.update(emptySet(), SystemClock.elapsedRealtime())
         captureRepairPending = false
         mediaStarted = false
         watchdog.started(SystemClock.elapsedRealtime())
@@ -497,9 +503,7 @@ class MonitorService : Service() {
                 if (firstTransition) {
                     watchdog.connected(SystemClock.elapsedRealtime())
                     watchdog.setAudioExpected(MonitorBus.state.value.cameraMicEnabled, SystemClock.elapsedRealtime())
-                    incidentAlarm.observe(null, SystemClock.elapsedRealtime())
-                    MonitorBus.mutate { it.copy(connected = false, incidentTitle = "",
-                        incidentAcknowledged = false,
+                    MonitorBus.mutate { it.copy(connected = false,
                         microphoneCaptureHealthy = null,
                         remoteCameraFault = false,
                         status = if (it.audioOnly) "Ожидаем звук…" else "Связь есть. Загружаем видео…", error = "") }
@@ -526,7 +530,7 @@ class MonitorService : Service() {
             if (!running.get() || role != Role.PARENT || state.audioOnly || !iceConnected.get()) state
             else when (watchdog.videoStatus(SystemClock.elapsedRealtime())) {
                 SessionWatchdog.VideoStatus.LIVE ->
-                    if ((state.incidentTitle.isNotBlank() && state.incidentTitle !in setOf("Звук не поступает", "Микрофон камеры не работает")) || state.connected) state
+                    if (state.incidentBlocksVideo || state.connected) state
                     else state.copy(connected = true, status = "Видео идёт")
                 SessionWatchdog.VideoStatus.STALE ->
                     state.copy(connected = false, actualVideo = "", videoTiming = "",
@@ -541,6 +545,7 @@ class MonitorService : Service() {
         if (!watchdog.audioPackets(sampledAt, packets, streamId)) return
         MonitorBus.mutate {
             if (!iceConnected.get()) it
+            else if (it.microphoneCaptureHealthy == false) it
             else it.copy(audioLevel = level, audioStatus = SessionWatchdog.AudioStatus.LIVE,
                 connected = if (it.audioOnly && it.incidentTitle.isBlank()) true else it.connected,
                 status = if (it.audioOnly && it.incidentTitle.isBlank()) "Звук поступает" else it.status)
@@ -549,7 +554,10 @@ class MonitorService : Service() {
 
     private fun syncAudioPresentation(now: Long) {
         MonitorBus.mutate {
-            val health = watchdog.audioStatus(now)
+            val measured = watchdog.audioStatus(now)
+            val health = if (it.microphoneCaptureHealthy == false && it.cameraMicEnabled &&
+                measured != SessionWatchdog.AudioStatus.INACTIVE && measured != SessionWatchdog.AudioStatus.DISABLED)
+                SessionWatchdog.AudioStatus.STALE else measured
             when {
                 health == SessionWatchdog.AudioStatus.LIVE && it.audioOnly && it.incidentTitle.isBlank() ->
                     it.copy(audioStatus = health, connected = true, status = "Звук поступает")
@@ -844,56 +852,78 @@ class MonitorService : Service() {
                 if (!MonitorBus.state.value.audioOnly) tickParentVideo()
                 val now = SystemClock.elapsedRealtime()
                 syncAudioPresentation(now)
-                val problem = watchdog.problem(now)
                 val state = MonitorBus.state.value
-                val issue = when {
-                    problem != null -> problem.name
-                    !iceConnected.get() -> null
-                    !state.audioOnly && state.remoteCameraFault -> "CAMERA_FAULT"
-                    state.cameraMicEnabled && state.microphoneCaptureHealthy == false -> "MICROPHONE_STALLED"
-                    else -> null
+                val faults = watchdog.problems(now).map { it.name }.toMutableSet()
+                if (iceConnected.get()) {
+                    if (!state.audioOnly && state.remoteCameraFault) faults.add("CAMERA_FAULT")
+                    if (state.cameraMicEnabled && state.microphoneCaptureHealthy == false) faults.add("MICROPHONE_STALLED")
                 }
-                val previous = incidentAlarm.activeProblem()
-                val shouldNotify = incidentAlarm.observe(issue, now)
-                if (issue == null && previous != null) {
-                    getSystemService(NotificationManager::class.java).cancel(401)
-                    MonitorBus.mutate { it.copy(incidentTitle = "", incidentAcknowledged = false,
-                        error = if (it.error == incidentDetails(previous)) "" else it.error,
-                        status = if (it.audioOnly && it.connected) "Звук поступает" else it.status) }
-                } else if (issue != null && (previous != issue || shouldNotify)) {
-                    val title = when (issue) {
-                        "NEVER_CONNECTED" -> "Камера не подключилась"
-                        "CONNECTION_LOST" -> "Соединение с камерой потеряно"
-                        "HEARTBEAT_MISSING" -> "Нет ответа от камеры"
-                        "AUDIO_MISSING" -> "Звук не поступает"
-                        "VIDEO_MISSING" -> "Изображение остановилось"
-                        "CAMERA_FAULT" -> "Не удалось восстановить съёмку"
-                        else -> "Микрофон камеры не работает"
-                    }
-                    val details = incidentDetails(issue)
-                    MonitorBus.mutate { it.copy(
-                        incidentTitle = title,
-                        incidentAcknowledged = incidentAlarm.isAcknowledged(),
-                        connected = if (issue in setOf("VIDEO_MISSING", "HEARTBEAT_MISSING", "CONNECTION_LOST", "CAMERA_FAULT") || (issue == "AUDIO_MISSING" && it.audioOnly)) false else it.connected,
-                        audioLevel = if (issue == "AUDIO_MISSING") null else it.audioLevel,
-                        status = if (issue == "MICROPHONE_STALLED" || (issue == "AUDIO_MISSING" && !it.audioOnly)) it.status else title,
-                        error = details
-                    ) }
-                    if (shouldNotify) alert(title, details, 401)
-                    if (previous != issue && (issue == "VIDEO_MISSING" || issue == "HEARTBEAT_MISSING")) {
-                        connector?.forceReconnect()
-                    }
-                    if (previous != issue && issue == "AUDIO_MISSING" && state.audioOnly &&
-                        audioReconnectAttempts < 3 && (lastAudioReconnectAt?.let { now - it >= 60_000 } ?: true)) {
-                        lastAudioReconnectAt = now
-                        audioReconnectAttempts++
-                        connector?.forceReconnect()
-                    }
-                }
+                updateParentIncidents(faults, now)
                 syncAudioPresentation(now)
                 syncVideoPresentation()
             }
         } catch (e: Exception) { Log.w("MonitorService", "Periodic check failed", e) }
+    }
+
+    /** A single alert notification represents all active faults, with per-fault acknowledgement. */
+    private fun updateParentIncidents(observed: Set<String>, now: Long) {
+        val reconnect = synchronized(incidentLock) {
+            if (!running.get() || role != Role.PARENT) return
+            val before = incidentAlarm.snapshot()
+            val state = MonitorBus.state.value
+            val faults = observed.toMutableSet()
+            // Keep a previous warning during the reconnect grace period until media proves recovery.
+            if (faults.isEmpty() && before.active.isNotEmpty()) {
+                if (!iceConnected.get()) faults.addAll(before.active)
+                else {
+                    val videoWaiting = !state.audioOnly && watchdog.videoStatus(now) == SessionWatchdog.VideoStatus.WAITING
+                    val audioWaiting = watchdog.audioStatus(now) == SessionWatchdog.AudioStatus.WAITING
+                    if (videoWaiting || audioWaiting) faults.addAll(before.active.filter {
+                        when (it) {
+                            "VIDEO_MISSING", "CAMERA_FAULT" -> videoWaiting
+                            "AUDIO_MISSING", "MICROPHONE_STALLED" -> audioWaiting
+                            else -> videoWaiting || audioWaiting
+                        }
+                    })
+                }
+            }
+            val after = incidentAlarm.update(faults, now)
+            val title = after.active.joinToString("\n", transform = ::incidentTitle)
+            val blocksVideo = after.active.any { it !in setOf("AUDIO_MISSING", "MICROPHONE_STALLED") }
+            val blocksAudio = blocksVideo || after.active.any { it in setOf("AUDIO_MISSING", "MICROPHONE_STALLED") }
+            MonitorBus.mutate {
+                it.copy(incidentTitle = title, incidentToken = after.token,
+                    incidentAcknowledged = after.active.isNotEmpty() && after.unacknowledged.isEmpty(),
+                    incidentBlocksVideo = blocksVideo,
+                    connected = if (blocksVideo || (it.audioOnly && blocksAudio)) false else it.connected,
+                    audioLevel = if (blocksAudio && it.audioOnly) null else it.audioLevel)
+            }
+            if (after.unacknowledged.isEmpty()) {
+                if (before.active.isNotEmpty()) getSystemService(NotificationManager::class.java).cancel(401)
+            } else if (after.active != before.active || after.due.isNotEmpty()) {
+                val details = after.active.joinToString("\n", transform = ::incidentDetails)
+                alert(title, details, 401, after.token, audible = after.due.isNotEmpty())
+            }
+            val networkRepair = after.added.any { it == "VIDEO_MISSING" || it == "HEARTBEAT_MISSING" }
+            val audioRepair = "AUDIO_MISSING" in after.added && state.audioOnly &&
+                audioReconnectAttempts < 3 && (lastAudioReconnectAt?.let { now - it >= 60_000 } ?: true)
+            if (audioRepair) {
+                lastAudioReconnectAt = now
+                audioReconnectAttempts++
+            }
+            networkRepair || audioRepair
+        }
+        if (reconnect && running.get()) connector?.forceReconnect()
+    }
+
+    private fun incidentTitle(issue: String): String = when (issue) {
+        "NEVER_CONNECTED" -> "Камера не подключилась"
+        "CONNECTION_LOST" -> "Соединение с камерой потеряно"
+        "HEARTBEAT_MISSING" -> "Нет ответа от камеры"
+        "AUDIO_MISSING" -> "Звук не поступает"
+        "VIDEO_MISSING" -> "Изображение остановилось"
+        "CAMERA_FAULT" -> "Не удалось восстановить съёмку"
+        else -> "Микрофон камеры не работает"
     }
 
     private fun incidentDetails(issue: String): String = when (issue) {
@@ -928,19 +958,24 @@ class MonitorService : Service() {
         .setContentIntent(notificationIntent())
         .build()
 
-    private fun alert(title: String, text: String, id: Int) {
+    private fun alert(title: String, text: String, id: Int, token: String = "", audible: Boolean = true) {
         val manager = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
             val builder = Notification.Builder(this, ALERT_CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_dialog_alert)
                 .setContentTitle(title)
                 .setContentText(text)
-                .setAutoCancel(true)
+                .setAutoCancel(id != 401)
+                .setOnlyAlertOnce(!audible)
+                .setStyle(Notification.BigTextStyle().bigText(text))
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setContentIntent(notificationIntent())
             if (id == 401) {
                 val acknowledge = PendingIntent.getService(
                     this, 401, Intent(this, MonitorService::class.java).apply {
                         action = ACTION_ACK_ALERT
+                        data = "hbm-alert:$token".toUri()
+                        putExtra(EXTRA_INCIDENT_TOKEN, token)
                     }, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
                 builder.addAction(Notification.Action.Builder(
@@ -950,6 +985,7 @@ class MonitorService : Service() {
             }
             manager.notify(id, builder.build())
         }
+        if (!audible) return
         try {
             val tone = ToneGenerator(AudioManager.STREAM_ALARM, 85)
             tone.startTone(ToneGenerator.TONE_PROP_BEEP2, 750)
@@ -1001,6 +1037,11 @@ class MonitorService : Service() {
 
     override fun onDestroy() {
         running.set(false)
+        synchronized(incidentLock) {
+            incidentAlarm.update(emptySet(), SystemClock.elapsedRealtime())
+            getSystemService(NotificationManager::class.java).cancel(401)
+            getSystemService(NotificationManager::class.java).cancel(400)
+        }
         wifiRetry?.let(wifiHandler::removeCallbacks)
         wifiRetry = null
         mediaStarted = false

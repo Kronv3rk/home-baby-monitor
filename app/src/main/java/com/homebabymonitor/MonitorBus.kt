@@ -45,6 +45,8 @@ data class MonitorState(
     val cameraRecoveryStatus: String = "",
     val remoteCameraFault: Boolean = false,
     val incidentTitle: String = "",
+    val incidentToken: String = "",
+    val incidentBlocksVideo: Boolean = false,
     val incidentAcknowledged: Boolean = false,
     val error: String = ""
 )

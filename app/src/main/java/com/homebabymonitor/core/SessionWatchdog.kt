@@ -142,28 +142,31 @@ class SessionWatchdog(
         return true
     }
 
-    @Synchronized fun problem(nowMillis: Long): Problem? {
+    @Synchronized fun problem(nowMillis: Long): Problem? = problems(nowMillis).firstOrNull()
+
+    @Synchronized fun problems(nowMillis: Long): Set<Problem> {
         val connected = connectedAt
         if (connected == null) {
             val disconnected = disconnectedAt
             if (disconnected != null) {
                 return if (nowMillis >= disconnected &&
                     nowMillis - disconnected >= reconnectTimeoutMillis)
-                    Problem.CONNECTION_LOST else null
+                    setOf(Problem.CONNECTION_LOST) else emptySet()
             }
-            val started = startedAt ?: return null
+            val started = startedAt ?: return emptySet()
             return if (nowMillis >= started && nowMillis - started >= startupTimeoutMillis)
-                Problem.NEVER_CONNECTED else null
+                setOf(Problem.NEVER_CONNECTED) else emptySet()
         }
         val beat = lastHeartbeat ?: connected
         if (nowMillis >= beat && nowMillis - beat > heartbeatTimeoutMillis)
-            return Problem.HEARTBEAT_MISSING
-        val video = lastFrame ?: mediaSince ?: connected
-        if (!audioOnly && nowMillis >= video && nowMillis - video > videoTimeoutMillis)
-            return Problem.VIDEO_MISSING
-        val audio = lastAudio ?: audioSince ?: connected
-        if ((audioOnly || audioExpected) && nowMillis >= audio && nowMillis - audio > videoTimeoutMillis)
-            return Problem.AUDIO_MISSING
-        return null
+            return setOf(Problem.HEARTBEAT_MISSING)
+        return buildSet {
+            val video = lastFrame ?: mediaSince ?: connected
+            if (!audioOnly && nowMillis >= video && nowMillis - video > videoTimeoutMillis)
+                add(Problem.VIDEO_MISSING)
+            val audio = lastAudio ?: audioSince ?: connected
+            if ((audioOnly || audioExpected) && nowMillis >= audio && nowMillis - audio > videoTimeoutMillis)
+                add(Problem.AUDIO_MISSING)
+        }
     }
 }

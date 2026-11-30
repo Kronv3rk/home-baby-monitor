@@ -69,7 +69,7 @@ internal fun MonitorScreen(
     playbackVolume: (Int) -> Unit,
     music: (SleepSound, Int, Int) -> Unit,
     musicVolume: (Int) -> Unit,
-    acknowledgeAlert: () -> Unit
+    acknowledgeAlert: (String) -> Unit
 ) {
     val context = LocalContext.current
     var fullscreen by rememberSaveable { mutableStateOf(false) }
@@ -125,10 +125,10 @@ internal fun MonitorScreen(
                             fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     }
                     Text(if (state.incidentAcknowledged)
-                        "Предупреждение подтверждено. Проверка соединения продолжается."
-                        else "Если проблема сохраняется, предупреждение повторится через минуту.",
+                        "Подтверждено. Проверка продолжается."
+                        else "Неподтверждённые предупреждения повторяются каждую минуту.",
                         color = MaterialTheme.colorScheme.onErrorContainer, fontSize = 12.sp, lineHeight = 18.sp)
-                    if (!state.incidentAcknowledged) TextButton(onClick = acknowledgeAlert,
+                    if (!state.incidentAcknowledged) TextButton(onClick = { acknowledgeAlert(state.incidentToken) },
                         colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onErrorContainer)) {
                         Text("Подтвердить")
                     }

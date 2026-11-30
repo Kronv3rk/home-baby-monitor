@@ -145,11 +145,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun sendCommand(action: String, value: Boolean? = null) {
+    private fun sendCommand(action: String, value: Boolean? = null, incidentToken: String? = null) {
         try {
             startService(Intent(this, MonitorService::class.java).apply {
                 this.action = action
                 if (value != null) putExtra(MonitorService.EXTRA_VALUE, value)
+                if (incidentToken != null) putExtra(MonitorService.EXTRA_INCIDENT_TOKEN, incidentToken)
             })
         } catch (error: IllegalStateException) {
             MonitorBus.mutate { it.copy(error = "Android ограничил фоновую работу приложения.") }
@@ -199,7 +200,7 @@ class MainActivity : ComponentActivity() {
                     scanQr = { scanQr() },
                     stop = { sendCommand(MonitorService.ACTION_STOP) },
                     backgroundSession = { moveTaskToBack(true) },
-                    acknowledgeAlert = { sendCommand(MonitorService.ACTION_ACK_ALERT) },
+                    acknowledgeAlert = { token -> sendCommand(MonitorService.ACTION_ACK_ALERT, incidentToken = token) },
                     talk = { on -> sendCommand(MonitorService.ACTION_TALK, on) },
                     night = { on -> sendCommand(MonitorService.ACTION_NIGHT, on) },
                     torch = { on -> sendCommand(MonitorService.ACTION_TORCH, on) },
