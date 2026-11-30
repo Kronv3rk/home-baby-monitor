@@ -9,6 +9,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -23,6 +27,27 @@ import com.homebabymonitor.MonitorState
 internal fun Panel(content: @Composable ColumnScope.() -> Unit) {
     Surface(color = panel, shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
+    }
+}
+
+@Composable
+internal fun ExpandablePanel(
+    title: String,
+    icon: ImageVector,
+    initiallyExpanded: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    var expanded by rememberSaveable { mutableStateOf(initiallyExpanded) }
+    Panel {
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+            .clickable(onClickLabel = if (expanded) "Свернуть" else "Развернуть") { expanded = !expanded }
+            .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null, tint = teal)
+            Spacer(Modifier.width(12.dp))
+            Text(title, Modifier.weight(1f), color = foreground, fontWeight = FontWeight.Medium)
+            Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null, tint = muted)
+        }
+        if (expanded) content()
     }
 }
 

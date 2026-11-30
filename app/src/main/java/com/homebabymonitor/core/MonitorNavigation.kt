@@ -1,5 +1,8 @@
 package com.homebabymonitor.core
 
+fun fullscreenAvailable(parent: Boolean, audioOnly: Boolean, alertVisible: Boolean): Boolean =
+    parent && !audioOnly && !alertVisible
+
 enum class MonitorBackAction { CLOSE_DOCUMENT, CLOSE_FULLSCREEN, CLOSE_MANUAL_PAIRING, BACKGROUND_SESSION, SYSTEM }
 
 fun monitorBackAction(

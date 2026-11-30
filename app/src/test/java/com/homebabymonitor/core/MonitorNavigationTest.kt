@@ -26,4 +26,14 @@ class MonitorNavigationTest {
     @Test fun allowsSystemNavigationFromIdleHome() {
         assertEquals(MonitorBackAction.SYSTEM, monitorBackAction())
     }
+
+    @Test fun fullscreenDoesNotHideAnActiveIncident() {
+        assertEquals(false, fullscreenAvailable(parent = true, audioOnly = false, alertVisible = true))
+    }
+
+    @Test fun fullscreenIsOnlyForVideoMonitor() {
+        assertEquals(false, fullscreenAvailable(parent = true, audioOnly = true, alertVisible = false))
+        assertEquals(false, fullscreenAvailable(parent = false, audioOnly = false, alertVisible = false))
+        assertEquals(true, fullscreenAvailable(parent = true, audioOnly = false, alertVisible = false))
+    }
 }
