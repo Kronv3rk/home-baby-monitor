@@ -45,11 +45,11 @@ data class VideoCodecBudgets(val rates: Map<String, Long>) {
 object VideoCodecPreference {
     private val codecOrder = VideoCodecBudgets.KNOWN.withIndex().associate { it.value to it.index }
 
-    fun rank(codecName: String, hardware: VideoCodecBudgets): Int {
+    fun rank(codecName: String, hardware: VideoCodecBudgets): Long {
         val codec = codecName.uppercase()
-        if (codec !in codecOrder) return 1000
-        return if (codec in hardware.rates) codecOrder.getValue(codec)
-        else 100 + codecOrder.getValue(codec)
+        val order = codecOrder[codec] ?: return Long.MAX_VALUE
+        val rate = hardware.rates[codec] ?: return VideoCodecBudgets.MAX_RATE * 10 + 10 + order
+        return (VideoCodecBudgets.MAX_RATE - rate) * 10 + order
     }
 
     fun ordered(names: List<String>, hardware: VideoCodecBudgets): List<String> =

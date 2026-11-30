@@ -14,6 +14,7 @@ import com.homebabymonitor.core.ReceptionHealth
 import com.homebabymonitor.core.VideoReceptionCounters
 import com.homebabymonitor.core.VideoReceptionSampler
 import com.homebabymonitor.core.VideoCodecBudgets
+import com.homebabymonitor.core.VideoCodecProfiles
 import com.homebabymonitor.core.VideoCodecPreference
 import com.homebabymonitor.core.PlaybackTimingSampler
 import com.homebabymonitor.core.PlaybackTimingCounters
@@ -70,6 +71,8 @@ class RtcEngine(
     private var receiverLimit = VideoEndpointLimit.UNKNOWN
     private var localCodecBudgets = VideoCodecBudgets(emptyMap())
     private var receiverCodecBudgets = VideoCodecBudgets(emptyMap())
+    private var localCodecProfiles = VideoCodecProfiles.EMPTY
+    private var receiverCodecProfiles = VideoCodecProfiles.EMPTY
     private var negotiatedVideoCodec: String? = null
     private var thermalSevere = false
     private val adaptive = AdaptiveVideoPolicy()
@@ -140,11 +143,12 @@ class RtcEngine(
             val encoderFactory = DefaultVideoEncoderFactory(egl.eglBaseContext, true, true)
             val decoderFactory = DefaultVideoDecoderFactory(egl.eglBaseContext)
             val platformCodecs = if (role == Role.BABY)
-                encoderFactory.supportedCodecs.map { it.name }.toSet()
-                else decoderFactory.supportedCodecs.map { it.name }.toSet()
+                HardwareVideoEncoderFactory(egl.eglBaseContext, true, true).supportedCodecs.map { it.name }.toSet()
+                else HardwareVideoDecoderFactory(egl.eglBaseContext).supportedCodecs.map { it.name }.toSet()
             val capabilities = DeviceVideoCapabilities.probe(role == Role.BABY, platformCodecs)
             hardwareLimit = capabilities.limit
             localCodecBudgets = capabilities.budgets
+            localCodecProfiles = capabilities.profiles
             supportedCodecNames = capabilities.codecs
             factory = PeerConnectionFactory.builder()
                 .setAudioDeviceModule(module)
@@ -165,6 +169,7 @@ class RtcEngine(
 
     fun localEndpointLimit(): VideoEndpointLimit = hardwareLimit
     fun localCodecBudgets(): VideoCodecBudgets = localCodecBudgets
+    internal fun localCodecProfiles(): VideoCodecProfiles = localCodecProfiles
     fun localCodecDescription(): String = supportedCodecNames
     fun negotiatedCodec(): String = negotiatedVideoCodec ?: "не определён"
 
@@ -176,9 +181,8 @@ class RtcEngine(
             else VideoEndpointLimit.UNKNOWN.maxPixelsPerSecond
         val decoder = if (codec != null) receiverCodecBudgets.rateFor(codec)
             else VideoEndpointLimit.UNKNOWN.maxPixelsPerSecond
-        val thermal = if (thermalSevere) 1280L * 720 * 30 else Long.MAX_VALUE
-        return AdaptiveVideoPolicy.supported(cameraFormats,
-            VideoEndpointLimit(minOf(encoder, thermal)), VideoEndpointLimit(decoder))
+        return localCodecProfiles.eligible(cameraFormats, codec, receiverCodecProfiles,
+            thermalSevere, encoder, minOf(decoder, receiverLimit.maxPixelsPerSecond))
     }
 
     @Synchronized private fun initialCameraQuality(): VideoQuality {
@@ -678,6 +682,14 @@ class RtcEngine(
         return if (previous != qualityProfile) qualityProfile else null
     }
 
+    @Synchronized internal fun setReceiverCodecProfiles(profiles: VideoCodecProfiles): VideoQuality? {
+        if (role != Role.BABY || profiles == receiverCodecProfiles) return null
+        receiverCodecProfiles = profiles
+        val previous = qualityProfile
+        applyCameraQuality(initialCameraQuality())
+        return if (previous != qualityProfile) qualityProfile else null
+    }
+
     /** Must only be called for codec reported by a live RTP sender, not an SDP preference. */
     @Synchronized fun setNegotiatedVideoCodec(codecName: String): VideoQuality? {
         val normalized = codecName.uppercase()
@@ -757,6 +769,7 @@ class RtcEngine(
         if (role == Role.BABY) {
             receiverLimit = VideoEndpointLimit.UNKNOWN
             receiverCodecBudgets = VideoCodecBudgets(emptyMap())
+            receiverCodecProfiles = VideoCodecProfiles.EMPTY
             negotiatedVideoCodec = null
             audioPeerConnectedAt = 0L
             autoInitialized = false

@@ -21,6 +21,7 @@ import com.homebabymonitor.core.PairingCode
 import com.homebabymonitor.core.VideoQuality
 import com.homebabymonitor.core.VideoEndpointLimit
 import com.homebabymonitor.core.VideoCodecBudgets
+import com.homebabymonitor.core.VideoCodecProfiles
 import com.homebabymonitor.core.ReceptionHealth
 import com.homebabymonitor.core.SleepSound
 import com.homebabymonitor.core.SleepCommand
@@ -598,6 +599,17 @@ class MonitorService : Service() {
                         MonitorBus.mutate { it.copy(videoQuality = requested.name, actualVideoQuality = actual.name) }
                 }
             }
+            role == Role.BABY && !MonitorBus.state.value.audioOnly && message.startsWith("RX_PROFILES:") -> {
+                val profiles = VideoCodecProfiles.parse(message)
+                val rtc = engine
+                if (profiles != null && rtc != null) wifiHandler.post {
+                    if (running.get() && role == Role.BABY && engine === rtc) {
+                        rtc.setReceiverCodecProfiles(profiles)?.let { profile ->
+                            MonitorBus.mutate { it.copy(actualVideoQuality = profile.name) }
+                        }
+                    }
+                }
+            }
             role == Role.BABY && !MonitorBus.state.value.audioOnly && message.startsWith("RX_CODECS:") -> {
                 val budgets = VideoCodecBudgets.parse(message)
                 if (budgets != null) wifiHandler.post {
@@ -753,6 +765,9 @@ class MonitorService : Service() {
         }
         engine?.localCodecBudgets()?.let { codecs ->
             engine?.sendControl(codecs.encode())
+        }
+        engine?.localCodecProfiles()?.let { profiles ->
+            engine?.sendControl(profiles.encode())
         }
         engine?.pollVideoStats(
             onResult = { stats -> MonitorBus.mutate { it.copy(networkVideo = stats) } },
