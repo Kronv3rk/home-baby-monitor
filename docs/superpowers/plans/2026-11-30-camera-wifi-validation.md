@@ -1,9 +1,0 @@
-# Camera-side Wi-Fi recovery
-
-Previous two-emulator regression: disconnect child Wi-Fi for 12 seconds, restore it, and observe no incoming audio within 60 seconds. The child process was bound to the initial Android Network and its signaling listener and beacon were not recreated.
-
-The camera now checks its local route in the existing periodic worker. When the route disappears or changes, it stops the previous signaling server and discovery beacon, closes the peer and rebinds to the available Wi-Fi. The existing foreground service, pairing secret and media engine remain in place. Generation checks prevent callbacks from a retired server from affecting the replacement transport. The server reports listener failure so the next worker tick can retry. Listener start/stop is serialized against socket bind.
-
-Verification on two API 36 emulators: initial audio pairing; audio-to-video and video-to-audio transitions; parent Wi-Fi disabled for 12 s and restored (audio status after 9.0 s); child Wi-Fi disabled for 12 s and restored (audio status after 9.6 s); video resumed after both outages. Android logs confirmed the camera-side process rebind and listener recreation. The full sequence exited successfully. These are UI-observed recovery times, not precise RTP outage measurements. The JVM server integration test also verifies listener restart with the existing pairing code. All 64 JUnit tests, 15 JVM smoke suites, debug APK assembly and release Lint (0 errors, 2 warnings) passed. An initial compilation error in the added smoke test callback was corrected before the successful run.
-
-The regression uses the same Wi-Fi and IPv4 endpoints. Changed camera IPv4 with manual pairing, simultaneous outages, repeated transitions and physical device testing remain outstanding. Production release not published.
