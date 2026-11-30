@@ -72,15 +72,16 @@ class SessionWatchdog(
         mediaSince = if (connectedAt != null) nowMillis else null
         lastFrame = null
         lastAudio = null
-        lastAudioPackets = null
     }
 
     /** Only increasing inbound RTP counters count as fresh audio. */
     @Synchronized fun audioPackets(nowMillis: Long, packets: Long): Boolean {
-        if (!audioOnly || connectedAt == null || packets < 0) return false
+        val connected = connectedAt ?: return false
+        if (nowMillis < connected || packets < 0) return false
         val previous = lastAudioPackets ?: 0L
         if (packets <= previous) return false
         lastAudioPackets = packets
+        if (!audioOnly || nowMillis < (mediaSince ?: connected)) return false
         lastAudio = nowMillis
         return true
     }

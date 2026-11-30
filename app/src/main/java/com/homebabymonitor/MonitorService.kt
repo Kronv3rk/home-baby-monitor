@@ -50,6 +50,7 @@ class MonitorService : Service() {
         const val ACTION_NIGHT = "com.homebabymonitor.NIGHT"
         const val ACTION_TORCH = "com.homebabymonitor.TORCH"
         const val ACTION_QUALITY = "com.homebabymonitor.QUALITY"
+        const val ACTION_VIDEO_MODE = "com.homebabymonitor.VIDEO_MODE"
         const val ACTION_CAMERA_MIC = "com.homebabymonitor.CAMERA_MIC"
         const val ACTION_SPEAKER = "com.homebabymonitor.SPEAKER"
         const val ACTION_PLAYBACK_VOLUME = "com.homebabymonitor.PLAYBACK_VOLUME"
@@ -129,10 +130,13 @@ class MonitorService : Service() {
                     engine?.sendControl("QUALITY_STATUS:${value.name}:${engine?.activeQuality()?.name.orEmpty()}")
                 }
             }
+            ACTION_VIDEO_MODE -> if (role == Role.BABY && intent.hasExtra(EXTRA_VALUE)) {
+                changeLocalVideoMode(intent.getBooleanExtra(EXTRA_VALUE, false))
+            }
             ACTION_CAMERA_MIC -> if (role == Role.BABY) {
                 val enabled = MonitorBus.state.value.audioOnly || intent.getBooleanExtra(EXTRA_VALUE, true)
                 engine?.setCameraMicrophone(enabled)
-                settings().edit().putBoolean("camera-microphone", enabled).apply()
+                if (!MonitorBus.state.value.audioOnly) settings().edit().putBoolean("camera-microphone", enabled).apply()
                 MonitorBus.mutate { it.copy(cameraMicEnabled = enabled) }
                 engine?.sendControl("MIC_STATUS:${if (enabled) 1 else 0}")
             }
@@ -191,6 +195,75 @@ class MonitorService : Service() {
         return START_NOT_STICKY
     }
 
+    private fun updateForegroundMode(newRole: Role, audioOnly: Boolean) {
+        val serviceType = if (newRole == Role.BABY && !audioOnly)
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        else ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+        val notification = runningNotification(newRole, audioOnly)
+        if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIFY_RUNNING, notification, serviceType)
+        else startForeground(NOTIFY_RUNNING, notification)
+    }
+
+    /** Camera activation is only accepted locally while the activity is visible. */
+    private fun changeLocalVideoMode(audioOnly: Boolean) {
+        val state = MonitorBus.state.value
+        if (!running.get() || role != Role.BABY || state.modeChanging || state.audioOnly == audioOnly) return
+        val rtc = engine ?: return
+        val worker = ticker ?: return
+        if (!audioOnly) {
+            if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                MonitorBus.mutate { it.copy(error = "Разрешите доступ к камере") }
+                return
+            }
+            try { updateForegroundMode(Role.BABY, false) }
+            catch (e: Exception) {
+                MonitorBus.mutate { it.copy(error = "Откройте приложение, чтобы включить камеру") }
+                return
+            }
+        }
+        MonitorBus.mutate { it.copy(modeChanging = true) }
+        worker.execute {
+            if (!running.get() || engine !== rtc) return@execute
+            val success = try {
+                if (audioOnly) {
+                    if (torchOn) updateTorch(false)
+                    rtc.setCameraMicrophone(true)
+                }
+                rtc.changeVideoMode(audioOnly)
+            } catch (e: Exception) {
+                Log.w("MonitorService", "Video mode switch failed", e)
+                false
+            }
+            if (!running.get() || engine !== rtc) return@execute
+            val actualAudioOnly = if (success) audioOnly else state.audioOnly
+            val micEnabled = actualAudioOnly || settings().getBoolean("camera-microphone", true)
+            rtc.setCameraMicrophone(micEnabled)
+            if (success) {
+                captureRepairPending = false
+                MonitorBus.mutate { it.copy(audioOnly = audioOnly, modeChanging = false,
+                    cameraMicEnabled = micEnabled, actualVideo = "", networkVideo = "",
+                    videoTiming = "", cameraRecoveryStatus = "", actualVideoQuality =
+                        if (audioOnly) "" else rtc.activeQuality().name,
+                    nightMode = if (audioOnly) false else it.nightMode,
+                    torchOn = if (audioOnly) false else it.torchOn,
+                    error = "") }
+                if (audioOnly) rtc.setNight(false)
+                rtc.sendControl(if (audioOnly) "MODE:AUDIO" else "MODE:VIDEO")
+                rtc.sendControl("MIC_STATUS:${if (micEnabled) 1 else 0}")
+            } else {
+                MonitorBus.mutate { it.copy(modeChanging = false, cameraMicEnabled = micEnabled,
+                    error = "Не удалось переключить режим. Проверьте подключение и повторите попытку.") }
+            }
+            wifiHandler.post {
+                if (running.get() && engine === rtc && !MonitorBus.state.value.modeChanging &&
+                    MonitorBus.state.value.audioOnly == actualAudioOnly) {
+                    try { updateForegroundMode(Role.BABY, actualAudioOnly) }
+                    catch (e: Exception) { Log.w("MonitorService", "Foreground mode update failed", e) }
+                }
+            }
+        }
+    }
+
     private fun launch(newRole: Role, ip: String, pin: String, audioOnly: Boolean = false) {
         if (running.get()) return
         if (newRole == Role.PARENT && PairingCode.normalize(pin) == null) {
@@ -199,13 +272,8 @@ class MonitorService : Service() {
             return
         }
         role = newRole
-        val serviceType = if (newRole == Role.BABY && !audioOnly)
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-        else ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
         try {
-            val notification = runningNotification(newRole, audioOnly)
-            if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIFY_RUNNING, notification, serviceType)
-            else startForeground(NOTIFY_RUNNING, notification)
+            updateForegroundMode(newRole, audioOnly)
         } catch (e: Exception) {
             MonitorBus.mutate { it.copy(error = "Не удалось запустить фоновый режим: ${e.message}") }
             stopSelf(); return
@@ -296,6 +364,7 @@ class MonitorService : Service() {
                 initialQuality = VideoQuality.fromWire(MonitorBus.state.value.videoQuality) ?: VideoQuality.FHD_30,
                 audioOnly = newRole == Role.BABY && MonitorBus.state.value.audioOnly
             ).also {
+                engine = it
                 it.start()
                 it.setCameraMicrophone(MonitorBus.state.value.cameraMicEnabled)
                 it.setPlayback(MonitorBus.state.value.speakerEnabled, MonitorBus.state.value.playbackVolume)
@@ -398,9 +467,9 @@ class MonitorService : Service() {
         }
     }
 
-    private fun onAudioStats(packets: Long, level: Float?) {
-        if (!running.get() || role != Role.PARENT || !iceConnected.get() || !MonitorBus.state.value.audioOnly) return
-        if (!watchdog.audioPackets(SystemClock.elapsedRealtime(), packets)) return
+    private fun onAudioStats(sampledAt: Long, packets: Long, level: Float?) {
+        if (!running.get() || role != Role.PARENT || !iceConnected.get()) return
+        if (!watchdog.audioPackets(sampledAt, packets)) return
         MonitorBus.mutate {
             if (!it.audioOnly || !iceConnected.get()) it
             else it.copy(connected = true, audioLevel = level,
@@ -646,7 +715,7 @@ class MonitorService : Service() {
                 val audioOnly = MonitorBus.state.value.audioOnly
                 engine?.sendControl(if (audioOnly) "MODE:AUDIO" else "MODE:VIDEO")
                 engine?.sendControl("PING")
-                if (!audioOnly) tickCameraVideo()
+                if (!audioOnly && !MonitorBus.state.value.modeChanging) tickCameraVideo()
                 engine?.sendControl("MIC_STATUS:${if (MonitorBus.state.value.cameraMicEnabled) 1 else 0}")
                 engine?.sendControl("MIC_CAPTURE:${engine?.microphoneCaptureStatus(SystemClock.elapsedRealtime()) ?: "UNKNOWN"}")
                 val sound = sleepPlayer.currentSound()
@@ -662,11 +731,9 @@ class MonitorService : Service() {
                     if (level >= 0 && scale > 0) engine?.sendControl("BATTERY:${level * 100 / scale}:${if (charging) 1 else 0}")
                 }
             } else if (role == Role.PARENT) {
-                if (MonitorBus.state.value.audioOnly) {
-                    engine?.pollAudioStats(::onAudioStats)
-                } else {
-                    tickParentVideo()
-                }
+                val sampledAt = SystemClock.elapsedRealtime()
+                engine?.pollAudioStats { packets, level -> onAudioStats(sampledAt, packets, level) }
+                if (!MonitorBus.state.value.audioOnly) tickParentVideo()
                 val now = SystemClock.elapsedRealtime()
                 val problem = watchdog.problem(now)
                 val state = MonitorBus.state.value

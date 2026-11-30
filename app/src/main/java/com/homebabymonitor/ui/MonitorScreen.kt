@@ -63,6 +63,7 @@ internal fun MonitorScreen(
     night: (Boolean) -> Unit,
     torch: (Boolean) -> Unit,
     quality: (VideoQuality) -> Unit,
+    changeVideoMode: (Boolean) -> Unit,
     cameraMic: (Boolean) -> Unit,
     speaker: (Boolean) -> Unit,
     playbackVolume: (Int) -> Unit,
@@ -150,7 +151,7 @@ internal fun MonitorScreen(
             verticalArrangement = Arrangement.spacedBy(18.dp)) {
             when (state.role) {
                 null -> WelcomeScreen(startBaby, startParent, scanQr, showManual) { showManual = it }
-                Role.BABY -> BabyCameraScreen(state, stop, quality, cameraMic,
+                Role.BABY -> BabyCameraScreen(state, stop, quality, changeVideoMode, cameraMic,
                     speaker, playbackVolume, music, musicVolume)
                 Role.PARENT -> ParentMonitorScreen(state, stop, talk, night, torch,
                     speaker, playbackVolume, music, musicVolume, onFullscreen = if (canFullscreen) ({ fullscreen = true }) else null)
@@ -247,6 +248,7 @@ private fun WelcomeScreen(
 @Composable
 private fun BabyCameraScreen(
     state: MonitorState, stop: () -> Unit, quality: (VideoQuality) -> Unit,
+    changeVideoMode: (Boolean) -> Unit,
     cameraMic: (Boolean) -> Unit, speaker: (Boolean) -> Unit,
     playbackVolume: (Int) -> Unit,
     music: (SleepSound, Int, Int) -> Unit, musicVolume: (Int) -> Unit
@@ -255,6 +257,15 @@ private fun BabyCameraScreen(
     LaunchedEffect(state.connected) { if (state.connected) revealPairing = false }
     val showPairing = com.homebabymonitor.core.PairingVisibility.show(state.connected, revealPairing)
     StatusHeader(if (state.audioOnly) "Рация" else "Камера", state)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(selected = !state.audioOnly, enabled = !state.modeChanging,
+            onClick = { changeVideoMode(false) }, label = { Text("Видео") },
+            leadingIcon = { Icon(Icons.Default.Videocam, null, Modifier.size(18.dp)) })
+        FilterChip(selected = state.audioOnly, enabled = !state.modeChanging,
+            onClick = { changeVideoMode(true) }, label = { Text("Рация") },
+            leadingIcon = { Icon(Icons.Default.Mic, null, Modifier.size(18.dp)) })
+        if (state.modeChanging) CircularProgressIndicator(Modifier.size(24.dp).align(Alignment.CenterVertically))
+    }
     if (!state.audioOnly) {
 
     VideoPane(state = state, cameraPreview = true,

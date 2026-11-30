@@ -42,6 +42,19 @@ class MainActivity : ComponentActivity() {
         if (granted) openQrScanner()
         else MonitorBus.mutate { it.copy(error = "Для сканирования нужен доступ к камере") }
     }
+    private val cameraForVideoMode = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted && MonitorBus.state.value.role == Role.BABY && MonitorBus.state.value.audioOnly)
+            sendCommand(MonitorService.ACTION_VIDEO_MODE, false)
+        else if (!granted) MonitorBus.mutate { it.copy(error = "Разрешите доступ к камере для видео") }
+    }
+
+    private fun changeVideoMode(audioOnly: Boolean) {
+        if (MonitorBus.state.value.role != Role.BABY) return
+        if (audioOnly || ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+            sendCommand(MonitorService.ACTION_VIDEO_MODE, audioOnly)
+        else cameraForVideoMode.launch(Manifest.permission.CAMERA)
+    }
+
     private fun openQrScanner() {
         barcodeScan.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
             .setPrompt("Наведите камеру на QR-код").setBeepEnabled(false).setOrientationLocked(false))
@@ -190,6 +203,7 @@ class MainActivity : ComponentActivity() {
                     talk = { on -> sendCommand(MonitorService.ACTION_TALK, on) },
                     night = { on -> sendCommand(MonitorService.ACTION_NIGHT, on) },
                     torch = { on -> sendCommand(MonitorService.ACTION_TORCH, on) },
+                    changeVideoMode = ::changeVideoMode,
                     cameraMic = { enabled -> sendCommand(MonitorService.ACTION_CAMERA_MIC, enabled) },
                     speaker = { enabled -> sendCommand(MonitorService.ACTION_SPEAKER, enabled) },
                     playbackVolume = { volume ->

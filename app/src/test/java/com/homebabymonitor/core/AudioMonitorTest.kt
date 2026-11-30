@@ -81,4 +81,25 @@ class AudioMonitorTest {
         w.heartbeat(15000)
         assertEquals(SessionWatchdog.Problem.AUDIO_MISSING, w.problem(15001))
     }
+
+    @Test fun previousVideoSessionPacketsDoNotProveFreshAudioAfterSwitch() {
+        val w = SessionWatchdog()
+        w.started(1000)
+        w.connected(1000)
+        assertFalse(w.audioPackets(3000, 1000))
+        w.setAudioOnly(true, 4000)
+        assertFalse(w.audioPackets(5000, 1000))
+        assertTrue(w.audioPackets(6000, 1001))
+    }
+
+    @Test fun delayedVideoModeStatsCannotProveFreshAudioAfterSwitch() {
+        val w = SessionWatchdog()
+        w.started(1000)
+        w.connected(1000)
+        w.audioPackets(2000, 50)
+        w.setAudioOnly(true, 4000)
+        assertFalse(w.audioPackets(3500, 100))
+        assertFalse(w.audioPackets(5000, 100))
+        assertTrue(w.audioPackets(6000, 101))
+    }
 }

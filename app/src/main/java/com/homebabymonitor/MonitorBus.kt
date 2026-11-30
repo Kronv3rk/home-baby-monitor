@@ -13,6 +13,7 @@ data class MonitorState(
     val status: String = "Выберите режим на этом телефоне",
     val connected: Boolean = false,
     val audioOnly: Boolean = false,
+    val modeChanging: Boolean = false,
     val audioLevel: Float? = null,
     val localIp: String = "—",
     val remoteIp: String = "",
