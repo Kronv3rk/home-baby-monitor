@@ -154,5 +154,64 @@ fun main() {
             check(restartedAccepted.await(5, TimeUnit.SECONDS)) { "Listener restart prevented reconnection with existing code" }
         } finally { returning.stop() }
     } finally { restarted.stop() }
+    // After an established session, a wrong camera at the old address must not end monitoring.
+    val first = CountDownLatch(1)
+    val restored = CountDownLatch(1)
+    val rejected = AtomicInteger(0)
+    val connections = AtomicInteger(0)
+    val original = BabySignalServer("127.0.0.1", code, { _, _ -> }, {}, {}, {})
+    val other = BabySignalServer("127.0.0.1", PairingCode.generate(), { _, _ -> error("Wrong camera authenticated") }, {}, {}, {})
+    val replacement = BabySignalServer("127.0.0.1", code, { _, _ -> }, {}, {}, {})
+    val roaming = ParentConnector("127.0.0.1", code,
+        { _, _ -> if (connections.incrementAndGet() == 1) first.countDown() else restored.countDown() },
+        {}, {}, {}, { rejected.incrementAndGet() })
+    original.start()
+    roaming.start()
+    try {
+        check(first.await(5, TimeUnit.SECONDS)) { "Initial pairing failed" }
+        original.stop()
+        other.start()
+        Thread.sleep(3500)
+        check(rejected.get() == 0) { "A wrong camera ended an already authenticated monitoring session" }
+        other.stop()
+        replacement.start()
+        check(restored.await(8, TimeUnit.SECONDS)) { "Original camera did not reconnect" }
+    } finally { roaming.stop(); original.stop(); other.stop(); replacement.stop() }
+    // The address is only a hint: the original secret must authenticate a newly discovered endpoint.
+    val initialPair = CountDownLatch(1)
+    val migratedPair = CountDownLatch(1)
+    val wrongEndpointAttempts = AtomicInteger(0)
+    val failedPairings = AtomicInteger(0)
+    val oldAddress = "127.0.0.1"
+    val unrelatedAddress = "127.0.0.2"
+    val newAddress = "127.0.0.3"
+    val oldListener = BabySignalServer(oldAddress, code, { _, _ -> }, {}, {}, {})
+    val unrelated = BabySignalServer(unrelatedAddress, PairingCode.generate(),
+        { _, _ -> error("Unrelated endpoint authenticated") }, {}, {}, {})
+    val newListener = BabySignalServer(newAddress, code, { _, _ -> }, {}, {}, {})
+    val moving = ParentConnector(oldAddress, code, { _, address ->
+        when (address) {
+            oldAddress -> initialPair.countDown()
+            newAddress -> migratedPair.countDown()
+            else -> error("Connected to an unrelated endpoint")
+        }
+    }, {}, {}, {}, { failedPairings.incrementAndGet() },
+        discoverCandidate = { excluded ->
+            if (unrelatedAddress !in excluded) {
+                wrongEndpointAttempts.incrementAndGet()
+                unrelatedAddress
+            } else if (newAddress !in excluded) newAddress else null
+        })
+    oldListener.start()
+    moving.start()
+    try {
+        check(initialPair.await(5, TimeUnit.SECONDS)) { "Initial endpoint not paired" }
+        oldListener.stop()
+        unrelated.start()
+        newListener.start()
+        check(migratedPair.await(15, TimeUnit.SECONDS)) { "Camera address change did not recover" }
+        check(wrongEndpointAttempts.get() > 0) { "Unrelated candidate was not exercised" }
+        check(failedPairings.get() == 0) { "Discovery candidate terminated the established session" }
+    } finally { moving.stop(); oldListener.stop(); unrelated.stop(); newListener.stop() }
     println("ServerIntegrationSmokeTest: ALL PASSED")
 }

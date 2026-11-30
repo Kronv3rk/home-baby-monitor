@@ -16,11 +16,14 @@ class ParentConnector(
     private val onStatus: (String) -> Unit,
     private val onPairingFailed: () -> Unit = {},
     private val localBindIp: () -> String? = { null },
-    private val onBusy: () -> Unit = {}
+    private val onBusy: () -> Unit = {},
+    private val discoverCandidate: (Set<String>) -> String? = { discoverBaby(excludedIps = it) }
 ) {
     private val running = AtomicBoolean(false)
     @Volatile private var activePipe: SignalPipe? = null
     private var thread: Thread? = null
+    // Owned by the connection loop; never trust an address without fresh authentication.
+    private var authenticatedIp: String? = null
 
     fun start() {
         if (!running.compareAndSet(false, true)) return
@@ -31,23 +34,38 @@ class ParentConnector(
     }
 
     private fun connectionLoop() {
-        var lastIp = ipOverride.trim()
+        val attempted = linkedSetOf<String>()
+        val manualIp = ipOverride.trim()
         while (running.get()) {
             try {
                 val sourceIp = localBindIp()
                 if (!running.get()) break
-                if (lastIp.isBlank()) {
-                    onStatus("Ищем камеру в домашней сети…")
-                    lastIp = discoverBaby().orEmpty()
-                    if (lastIp.isBlank()) continue
+                val preferred = authenticatedIp ?: manualIp
+                val initialManual = authenticatedIp == null && manualIp.isNotBlank()
+                val target = when {
+                    initialManual -> manualIp
+                    preferred.isNotBlank() && preferred !in attempted -> preferred
+                    else -> {
+                        onStatus("Ищем камеру в домашней сети…")
+                        discoverCandidate(attempted.toSet())
+                    }
                 }
-                connect(lastIp, sourceIp)
+                if (!running.get()) break
+                if (target.isNullOrBlank()) {
+                    attempted.clear()
+                } else {
+                    if (attempted.size >= 32) attempted.clear()
+                    attempted.add(target)
+                    connect(target, sourceIp) {
+                        authenticatedIp = target
+                        attempted.clear()
+                    }
+                }
             } catch (_: Exception) {
                 if (running.get()) onStatus("Связь потеряна. Переподключаемся…")
             } finally {
                 activePipe = null
             }
-            if (ipOverride.isBlank()) lastIp = ""
             try {
                 Thread.sleep(1_500)
             } catch (_: InterruptedException) {
@@ -56,7 +74,7 @@ class ParentConnector(
         }
     }
 
-    private fun connect(ip: String, sourceIp: String?) {
+    private fun connect(ip: String, sourceIp: String?, authenticated: () -> Unit) {
         var connected = false
         try {
             onStatus("Подключаемся к $ip…")
@@ -80,17 +98,23 @@ class ParentConnector(
                     WireMessage.Accept -> Unit
                     WireMessage.Busy -> {
                         onStatus("Камера уже подключена к другому телефону")
-                        onBusy()
-                        running.set(false)
+                        if (authenticatedIp == null) {
+                            onBusy()
+                            running.set(false)
+                        }
                         return
                     }
                     else -> {
-                        onStatus("Код подключения не подошёл")
-                        onPairingFailed()
-                        running.set(false)
+                        if (authenticatedIp == null && ipOverride.isNotBlank()) {
+                            onStatus("Код подключения не подошёл")
+                            onPairingFailed()
+                            running.set(false)
+                        }
                         return
                     }
                 }
+                if (!running.get()) return
+                authenticated()
                 socket.soTimeout = 14_000
                 connected = true
                 onConnected(pipe, ip)

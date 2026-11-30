@@ -1,0 +1,7 @@
+# Reconnection after camera address changes
+
+The paired Android 16 emulators running a071595 recovered video after both Wi-Fi interfaces were disabled for 12 seconds and enabled sequentially (parent first, child three seconds later). UI recovery observed 8.8 seconds after enabling child Wi-Fi.
+
+Regression: an authenticated parent session was stopped by a different camera replying at the old address with a different secret. A new JVM integration test reproduced the failure. The connector now prefers the last authenticated address, and searches for alternative LAN beacons when that address fails. Failed candidate addresses are skipped for a discovery round, then retried. Authentication is still required on every connection; a candidate that cannot authenticate cannot terminate an established monitoring session. Initial explicit-IP pairing still reports an invalid code or busy camera.
+
+The new integration tests exercise real TCP listeners on different loopback addresses, an unrelated camera with a different secret, and reconnection with the original code. Discovery candidate selection is injected for these tests; actual Android DHCP address changes and broadcast discovery across physical networks have not yet been verified. All 15 JVM smoke suites passed before a final nullability-warning cleanup in discovery; all 64 JUnit tests, release lint (0 errors, 2 warnings), and debug APK assembly passed after cleanup. No release published.
