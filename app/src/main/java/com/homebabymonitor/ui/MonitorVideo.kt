@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.view.accessibility.AccessibilityManager
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -90,7 +91,8 @@ internal fun VideoPane(
             IconButton(
                 onClick = onExpand,
                 modifier = Modifier.align(Alignment.TopEnd).padding(6.dp)
-                    .background(Color(0xD919222B), RoundedCornerShape(12.dp))
+                    .background(videoGlassFill, RoundedCornerShape(50))
+                    .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
             ) {
                 Icon(Icons.Default.Fullscreen, "Развернуть видео на весь экран", tint = Color.White)
             }
@@ -134,11 +136,13 @@ internal fun FullscreenMonitor(state: MonitorState, onClose: () -> Unit) {
         if (controlsVisible) Row(Modifier.align(Alignment.TopEnd).padding(16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             IconButton(onClick = { crop = !crop; requestedControls = true },
-                modifier = Modifier.background(Color(0xD919222B), RoundedCornerShape(50))) {
+                modifier = Modifier.background(videoGlassFill, RoundedCornerShape(50))
+                    .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))) {
                 Icon(Icons.Default.AspectRatio, if (crop) "Без обрезки" else "Заполнить экран", tint = Color.White)
             }
             IconButton(onClick = onClose,
-                modifier = Modifier.background(Color(0xD919222B), RoundedCornerShape(50))) {
+                modifier = Modifier.background(videoGlassFill, RoundedCornerShape(50))
+                    .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))) {
                 Icon(Icons.Default.CloseFullscreen, "Выйти из полноэкранного режима", tint = Color.White)
             }
         }

@@ -39,6 +39,14 @@ internal fun monitorColorScheme(dark: Boolean): ColorScheme = if (dark) {
     )
 }
 
+// Static gradients and alpha compositing avoid GPU blur of the live camera surface.
+internal fun glassPanelStops(scheme: ColorScheme): List<Color> = listOf(
+    scheme.surface.copy(alpha = 0.96f),
+    scheme.surface.copy(alpha = 0.84f)
+)
+
+internal val videoGlassFill = Color(0xDB13191F)
+
 internal val base: Color
     @Composable get() = MaterialTheme.colorScheme.background
 internal val panel: Color

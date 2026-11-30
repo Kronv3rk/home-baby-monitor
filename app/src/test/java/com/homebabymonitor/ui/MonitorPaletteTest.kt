@@ -2,6 +2,7 @@ package com.homebabymonitor.ui
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.compositeOver
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -27,6 +28,24 @@ class MonitorPaletteTest {
                 s.onPrimaryContainer to s.primaryContainer,
                 s.onErrorContainer to s.errorContainer, s.error to s.surface
             )) assertTrue("Insufficient contrast in dark=$dark: $text on $background", contrast(text, background) >= 4.5f)
+        }
+    }
+
+    @Test fun glassPanelsKeepTextReadableAfterCompositing() {
+        for (dark in listOf(false, true)) {
+            val s = monitorColorScheme(dark)
+            for (stop in glassPanelStops(s)) {
+                val visible = stop.compositeOver(s.background)
+                assertTrue(contrast(s.onSurface, visible) >= 4.5f)
+                assertTrue(contrast(s.secondary, visible) >= 4.5f)
+                assertTrue(contrast(s.primary, visible) >= 4.5f)
+            }
+        }
+    }
+
+    @Test fun videoControlsAreReadableOverAnyFrameBrightness() {
+        for (frame in listOf(Color.Black, Color.White, Color.Red, Color.Green, Color.Blue)) {
+            assertTrue(contrast(Color.White, videoGlassFill.compositeOver(frame)) >= 4.5f)
         }
     }
 }

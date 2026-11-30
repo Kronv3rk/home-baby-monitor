@@ -1,6 +1,7 @@
 package com.homebabymonitor.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -17,6 +18,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -24,9 +27,30 @@ import androidx.compose.ui.unit.sp
 import com.homebabymonitor.MonitorState
 
 @Composable
+private fun GlassPanel(
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+    content: @Composable () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    val dark = scheme.background.luminance() < 0.08f
+    val shape = RoundedCornerShape(26.dp)
+    val edge = Brush.verticalGradient(listOf(
+        Color.White.copy(alpha = if (dark) 0.20f else 0.95f),
+        scheme.outlineVariant.copy(alpha = if (dark) 0.35f else 0.55f)
+    ))
+    val decoration = modifier.clip(shape)
+        .background(Brush.verticalGradient(glassPanelStops(scheme)))
+        .border(1.dp, edge, shape)
+    Box(if (onClick == null) decoration else decoration.clickable(onClick = onClick)) {
+        content()
+    }
+}
+
+@Composable
 internal fun Panel(content: @Composable ColumnScope.() -> Unit) {
-    Surface(color = panel, shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
+    GlassPanel(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
     }
 }
 
@@ -67,11 +91,10 @@ internal fun StatusHeader(title: String, state: MonitorState) {
 
 @Composable
 internal fun ActionCard(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
-    Surface(modifier = Modifier.fillMaxWidth().clickable(onClick = onClick), color = panel,
-        shape = RoundedCornerShape(22.dp)) {
+    GlassPanel(Modifier.fillMaxWidth(), onClick = onClick) {
         Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
-            Surface(color = faint, shape = RoundedCornerShape(14.dp)) {
-                Icon(icon, null, tint = teal, modifier = Modifier.padding(13.dp).size(26.dp))
+            Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = CircleShape) {
+                Icon(icon, null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.padding(13.dp).size(26.dp))
             }
             Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
