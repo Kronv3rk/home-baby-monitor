@@ -11,6 +11,8 @@ import com.homebabymonitor.core.CaptureOption
 import com.homebabymonitor.core.AdaptiveVideoPolicy
 import com.homebabymonitor.core.VideoEndpointLimit
 import com.homebabymonitor.core.ReceptionHealth
+import com.homebabymonitor.core.VideoReceptionCounters
+import com.homebabymonitor.core.VideoReceptionSampler
 import com.homebabymonitor.core.VideoCodecBudgets
 import com.homebabymonitor.core.VideoCodecPreference
 import com.homebabymonitor.core.PlaybackTimingSampler
@@ -75,18 +77,12 @@ class RtcEngine(
     @Volatile private var lastMicrophoneSamplesAt = 0L
     @Volatile private var audioPeerConnectedAt = 0L
     private var supportedCodecNames = ""
-    @Volatile private var measuredReceiveFps = 0.0
-    private var previousReceivedPackets = -1L
-    private var previousLostPackets = -1L
-    private var previousDecodedFrames = -1L
-    private var previousDroppedFrames = -1L
+    @Volatile private var receptionSampler = VideoReceptionSampler()
     private val timingSampler = PlaybackTimingSampler()
     @Volatile private var cameraMicEnabled = true
     @Volatile private var playbackEnabled = true
     @Volatile private var playbackVolume = 100
     private var inboundAudioTrack: AudioTrack? = null
-    private var previousBytes = -1L
-    private var previousStatsTime = 0L
     private var texture: SurfaceTextureHelper? = null
     private var videoSource: VideoSource? = null
     private var videoTrack: VideoTrack? = null
@@ -104,7 +100,6 @@ class RtcEngine(
         val now = android.os.SystemClock.elapsedRealtime()
         if (now - lastReceivedReport >= 1500) {
             val fps = (receivedFrames * 1000L / (now - lastReceivedReport)).toInt()
-            measuredReceiveFps = receivedFrames * 1000.0 / (now - lastReceivedReport)
             receivedFrames = 0
             lastReceivedReport = now
             onControl("LOCAL_RECEIVED:${frame.buffer.width}×${frame.buffer.height} · ${fps} к/с")
@@ -414,6 +409,7 @@ class RtcEngine(
         if (role != Role.PARENT || closing.get()) return
         val connection = peer ?: return
         val generation = peerGeneration
+        val sampler = receptionSampler
         try {
             connection.getStats { report ->
                 if (closing.get() || generation != peerGeneration) return@getStats
@@ -444,45 +440,26 @@ class RtcEngine(
                     val codecId = video.members["codecId"] as? String
                     val mime = codecId?.let { report.statsMap[it]?.members?.get("mimeType") as? String }
                         ?.substringAfter('/', "")
-                    val rtt = report.statsMap.values.firstOrNull { stat ->
-                        stat.type == "candidate-pair" && stat.members["state"] == "succeeded" &&
-                            stat.members["currentRoundTripTime"] is Number
-                    }?.members?.get("currentRoundTripTime") as? Number
-                    val fps = (video.members["framesPerSecond"] as? Number)?.toDouble()
-                        ?: measuredReceiveFps
-                    if (bytes != null) {
-                        val now = android.os.SystemClock.elapsedRealtime()
-                        if (previousStatsTime > 0 && now > previousStatsTime && bytes >= previousBytes) {
-                            val mbps = (bytes - previousBytes) * 8.0 / (now - previousStatsTime) / 1000.0
-                            val label = String.format(java.util.Locale.US, "%.2f Мбит/с", mbps)
-                            onResult(label + (if (mime.isNullOrBlank()) "" else " · $mime") +
-                                (if (packetsLost != null && packetsLost > 0) " · потери: $packetsLost" else ""))
-                        }
-                        previousBytes = bytes
-                        previousStatsTime = now
+                    val transport = (video.members["transportId"] as? String)?.let { report.statsMap[it] }
+                    val selectedPair = (transport?.members?.get("selectedCandidatePairId") as? String)
+                        ?.let { report.statsMap[it] }
+                    val pairs = report.statsMap.values.filter {
+                        it.type == "candidate-pair" && it.members["state"] == "succeeded"
                     }
-                    if (packetsReceived != null && packetsLost != null) {
-                        val gained = if (previousReceivedPackets < 0L) 0
-                            else (packetsReceived - previousReceivedPackets).coerceAtLeast(0L)
-                        val lost = if (previousLostPackets < 0L) 0
-                            else (packetsLost - previousLostPackets).coerceAtLeast(0L)
-                        previousReceivedPackets = packetsReceived
-                        previousLostPackets = packetsLost
-                        val freshDecoded = if (decoded != null && previousDecodedFrames >= 0L)
-                            (decoded - previousDecodedFrames).coerceAtLeast(0) else 0
-                        val freshDropped = if (dropped != null && previousDroppedFrames >= 0L)
-                            (dropped - previousDroppedFrames).coerceAtLeast(0) else 0
-                        if (decoded != null) previousDecodedFrames = decoded
-                        if (dropped != null) previousDroppedFrames = dropped
-                        if (gained + lost > 0 && fps > 0.0) {
-                            val lossPct = 100.0 * lost / (gained + lost)
-                            val droppedPct = if (freshDecoded + freshDropped > 0)
-                                100.0 * freshDropped / (freshDecoded + freshDropped) else 0.0
-                            val health = ReceptionHealth(fps.coerceIn(0.0, 240.0), lossPct,
-                                ((rtt?.toDouble() ?: 0.0) * 1000).coerceIn(0.0, 30000.0),
-                                droppedPct)
-                            if (health.valid) onFeedback(health)
-                        }
+                    val pair = selectedPair ?: pairs.singleOrNull { it.members["nominated"] == true }
+                        ?: pairs.singleOrNull()
+                    val rttMs = (pair?.members?.get("currentRoundTripTime") as? Number)
+                        ?.toDouble()?.times(1000)
+                    if (bytes != null && packetsReceived != null && packetsLost != null) {
+                        val interval = sampler.record(VideoReceptionCounters(
+                            video.id, video.timestampUs, bytes, packetsReceived, packetsLost,
+                            decoded, dropped, (video.members["framesPerSecond"] as? Number)?.toDouble(), rttMs
+                        )) ?: return@getStats
+                        if (generation != peerGeneration || closing.get()) return@getStats
+                        val label = String.format(java.util.Locale.US, "%.2f Мбит/с", interval.mbps)
+                        onResult(label + (if (mime.isNullOrBlank()) "" else " · $mime") +
+                            (if (packetsLost > 0) " · потери: $packetsLost" else ""))
+                        interval.health?.let(onFeedback)
                     }
                 }
             }
@@ -773,13 +750,9 @@ class RtcEngine(
         try { channel?.close() } catch (_: Exception) {}
         channel = null
         inboundAudioTrack = null
-        previousBytes = -1L
-        previousStatsTime = 0L
-        previousReceivedPackets = -1L
-        previousLostPackets = -1L
-        previousDecodedFrames = -1L
-        previousDroppedFrames = -1L
-        measuredReceiveFps = 0.0
+        receptionSampler = VideoReceptionSampler()
+        receivedFrames = 0
+        lastReceivedReport = android.os.SystemClock.elapsedRealtime()
         timingSampler.reset()
         if (role == Role.BABY) {
             receiverLimit = VideoEndpointLimit.UNKNOWN
