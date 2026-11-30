@@ -1,7 +1,0 @@
-# Video reception and adaptive quality validation
-
-The receiver now computes bitrate, loss and decoded frames per second from consecutive snapshots of the same RTP stream using the WebRTC sample timestamp. It ignores delayed reports and starts a new baseline after stream/counter resets. RTT comes from the selected transport candidate pair (or an unambiguous successful fallback); without RTT, no quality feedback is emitted. A stalled decoder with incoming packets now produces zero FPS, which the adaptive controller treats as degradation.
-
-Automatic profiles are ordered by nondecreasing pixel throughput and bitrate ceiling. QHD at 30 FPS precedes FHD at 60 FPS; the old upgrade expectation was updated to reflect that deliberate policy change. Manual profiles remain available.
-
-Validation: 70 JUnit tests, 15 JVM smoke suites including the existing synthetic 24-hour adaptation simulation, release Lint (0 errors, 2 warnings), and debug APK assembly passed. Two Android 16 emulators successfully paired in audio-only mode and switched to video. A single UI diagnostic sample showed 320x240 at 16 FPS, VP9, 0.07 Mbit/s, jitter buffer 46 ms, decoding 13 ms and one new freeze. This is not a representative phone benchmark or end-to-end delay; the emulated camera and software processing limit the measurement. Physical-device load, 4K60, power and loss-controlled network testing remain outstanding. No release published.

@@ -2,11 +2,10 @@ name: Publish signed APK
 
 on:
   workflow_dispatch:
-  # One-time release request: publish signed APK after merging the verified fix.
   push:
     branches: [main]
     paths:
-      - '.github/release-requests/v0.7.0.txt'
+      - '.github/release-notes.md'
 
 permissions:
   contents: write
@@ -116,4 +115,4 @@ jobs:
           fi
           gh release create "$TAG" "$APK" distribution/SHA256SUMS.txt \
             --target "$GITHUB_SHA" --title "HomeBabyMonitor $TAG" \
-            --prerelease --notes-file .github/release-requests/v0.7.0.txt
+            --latest --notes-file .github/release-notes.md
