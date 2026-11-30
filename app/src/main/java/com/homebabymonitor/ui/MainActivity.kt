@@ -78,7 +78,7 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.NEARBY_WIFI_DEVICES)
     }
 
-    private fun startSession(role: Role, ip: String, pin: String) {
+    private fun startSession(role: Role, ip: String, pin: String, audioOnly: Boolean = false) {
         if (role == Role.PARENT && PairingCode.normalize(pin) == null) {
             MonitorBus.mutate { it.copy(error = "Введите код из 20 символов с экрана камеры") }
             return
@@ -87,12 +87,13 @@ class MainActivity : ComponentActivity() {
             MonitorBus.mutate { it.copy(error = "Используйте локальный IPv4-адрес камеры (например, 192.168.1.15)") }
             return
         }
-        val request = requiredPermissions(role == Role.BABY)
+        val request = requiredPermissions(role == Role.BABY && !audioOnly)
         val action = {
             val intent = Intent(this, MonitorService::class.java).apply {
                 this.action = if (role == Role.BABY) MonitorService.ACTION_BABY else MonitorService.ACTION_PARENT
                 putExtra(MonitorService.EXTRA_IP, ip)
                 putExtra(MonitorService.EXTRA_PIN, pin)
+                putExtra(MonitorService.EXTRA_AUDIO_ONLY, audioOnly)
             }
             try {
                 ContextCompat.startForegroundService(this, intent)
@@ -180,7 +181,7 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     },
-                    startBaby = { startSession(Role.BABY, "", "") },
+                    startBaby = { audioOnly -> startSession(Role.BABY, "", "", audioOnly) },
                     startParent = { ip, pin -> startSession(Role.PARENT, ip, pin) },
                     scanQr = { scanQr() },
                     stop = { sendCommand(MonitorService.ACTION_STOP) },

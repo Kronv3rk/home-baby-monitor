@@ -33,7 +33,8 @@ class RtcEngine(
     private val onVideoFrame: () -> Unit,
     private val onCaptureMetrics: (String) -> Unit,
     private val onError: (String) -> Unit,
-    initialQuality: VideoQuality = VideoQuality.FHD_30
+    initialQuality: VideoQuality = VideoQuality.FHD_30,
+    private val audioOnly: Boolean = false
 ) {
     private val audioDetector = AudioTrigger()
     private var sampleCount = 0
@@ -139,13 +140,15 @@ class RtcEngine(
         try {
             val encoderFactory = DefaultVideoEncoderFactory(egl.eglBaseContext, true, true)
             val decoderFactory = DefaultVideoDecoderFactory(egl.eglBaseContext)
-            val platformCodecs = if (role == Role.BABY)
-                encoderFactory.supportedCodecs.map { it.name }.toSet()
-                else decoderFactory.supportedCodecs.map { it.name }.toSet()
-            val capabilities = DeviceVideoCapabilities.probe(role == Role.BABY, platformCodecs)
-            hardwareLimit = capabilities.limit
-            localCodecBudgets = capabilities.budgets
-            supportedCodecNames = capabilities.codecs
+            if (!audioOnly) {
+                val platformCodecs = if (role == Role.BABY)
+                    encoderFactory.supportedCodecs.map { it.name }.toSet()
+                    else decoderFactory.supportedCodecs.map { it.name }.toSet()
+                val capabilities = DeviceVideoCapabilities.probe(role == Role.BABY, platformCodecs)
+                hardwareLimit = capabilities.limit
+                localCodecBudgets = capabilities.budgets
+                supportedCodecNames = capabilities.codecs
+            }
             factory = PeerConnectionFactory.builder()
                 .setAudioDeviceModule(module)
                 .setVideoEncoderFactory(encoderFactory)
@@ -157,7 +160,7 @@ class RtcEngine(
         audioSource = factory?.createAudioSource(MediaConstraints())
         audioTrack = factory?.createAudioTrack("microphone", audioSource)
         audioTrack?.setEnabled(role == Role.BABY && cameraMicEnabled)
-        if (role == Role.BABY) openCamera()
+        if (role == Role.BABY && !audioOnly) openCamera()
     }
 
     fun localEndpointLimit(): VideoEndpointLimit = hardwareLimit
@@ -338,6 +341,26 @@ class RtcEngine(
         if (last > 0L && nowMillis >= last && nowMillis - last <= 10_000) return "ON"
         return if (nowMillis >= audioPeerConnectedAt &&
             nowMillis - audioPeerConnectedAt >= 15_000) "STALLED" else "UNKNOWN"
+    }
+
+    /** Incoming RTP packet count and optional audio level, without enabling the parent microphone. */
+    fun pollAudioStats(onResult: (Long, Float?) -> Unit) {
+        if (role != Role.PARENT || closing.get()) return
+        val connection = peer ?: return
+        val generation = peerGeneration
+        try {
+            connection.getStats { report ->
+                if (closing.get() || generation != peerGeneration) return@getStats
+                val audio = report.statsMap.values.firstOrNull { stat ->
+                    stat.type == "inbound-rtp" &&
+                        (stat.members["kind"] == "audio" || stat.members["mediaType"] == "audio")
+                } ?: return@getStats
+                val packets = (audio.members["packetsReceived"] as? Number)?.toLong() ?: return@getStats
+                val level = (audio.members["audioLevel"] as? Number)?.toFloat()
+                    ?.takeIf { it.isFinite() && it in 0f..1f }
+                onResult(packets, level)
+            }
+        } catch (e: Exception) { Log.w("RtcEngine", "Audio transport stats unavailable", e) }
     }
 
     /** Report actual received video bandwidth; ICE and encoder control remain adaptive. */

@@ -53,7 +53,7 @@ internal fun MonitorScreen(
     state: MonitorState,
     crashAvailable: Boolean,
     shareCrash: () -> Unit,
-    startBaby: () -> Unit,
+    startBaby: (Boolean) -> Unit,
     startParent: (String, String) -> Unit,
     scanQr: () -> Unit,
     stop: () -> Unit,
@@ -73,13 +73,13 @@ internal fun MonitorScreen(
     var fullscreen by rememberSaveable { mutableStateOf(false) }
     var legalDocument by rememberSaveable { mutableStateOf<String?>(null) }
     var showManual by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(state.role) {
-        if (state.role != Role.PARENT) fullscreen = false
+    LaunchedEffect(state.role, state.audioOnly) {
+        if (state.role != Role.PARENT || state.audioOnly) fullscreen = false
         if (state.role != null) showManual = false
     }
     val backAction = monitorBackAction(
         documentOpen = legalDocument != null,
-        fullscreen = state.role == Role.PARENT && fullscreen,
+        fullscreen = state.role == Role.PARENT && !state.audioOnly && fullscreen,
         manualPairing = state.role == null && showManual,
         activeSession = state.role != null
     )
@@ -92,7 +92,7 @@ internal fun MonitorScreen(
             MonitorBackAction.SYSTEM -> Unit
         }
     }
-    if (state.role == Role.PARENT && fullscreen) {
+    if (state.role == Role.PARENT && !state.audioOnly && fullscreen) {
         FullscreenMonitor(state, onClose = { fullscreen = false })
         return
     }
@@ -201,7 +201,7 @@ internal fun MonitorScreen(
 
 @Composable
 private fun WelcomeScreen(
-    startBaby: () -> Unit, startParent: (String, String) -> Unit, scanQr: () -> Unit,
+    startBaby: (Boolean) -> Unit, startParent: (String, String) -> Unit, scanQr: () -> Unit,
     showManual: Boolean, onShowManualChange: (Boolean) -> Unit
 ) {
     var pin by remember { mutableStateOf("") }
@@ -210,7 +210,8 @@ private fun WelcomeScreen(
         fontSize = 28.sp, lineHeight = 34.sp, color = foreground)
     Text("Один телефон передаёт видео и звук, второй показывает трансляцию.",
         color = muted, fontSize = 14.sp, lineHeight = 21.sp)
-    ActionCard(Icons.Default.Videocam, "Камера", "В комнате ребёнка, вне его досягаемости", startBaby)
+    ActionCard(Icons.Default.Videocam, "Камера", "Видео и звук", { startBaby(false) })
+    ActionCard(Icons.Default.Mic, "Рация", "Только звук", { startBaby(true) })
     Panel {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Default.PhoneAndroid, null, tint = teal)
@@ -251,7 +252,8 @@ private fun BabyCameraScreen(
     var revealPairing by remember { mutableStateOf(false) }
     LaunchedEffect(state.connected) { if (state.connected) revealPairing = false }
     val showPairing = com.homebabymonitor.core.PairingVisibility.show(state.connected, revealPairing)
-    StatusHeader("Камера", state)
+    StatusHeader(if (state.audioOnly) "Рация" else "Камера", state)
+    if (!state.audioOnly) {
 
     Text("Что видит камера", color = foreground, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
     VideoPane(state = state, cameraPreview = true,
@@ -259,6 +261,7 @@ private fun BabyCameraScreen(
     Text("Предпросмотр работает и до подключения монитора. Установите камеру, ориентируясь по изображению.",
         color = muted, fontSize = 12.sp, lineHeight = 18.sp)
 
+    }
     val qrContent = remember(state.localIp, state.pairingPin) {
         runCatching { PairingLink.create(state.localIp, state.pairingPin) }.getOrNull()
     }
@@ -288,7 +291,7 @@ private fun BabyCameraScreen(
         Detail("IP-адрес", state.localIp)
     }
 
-    Panel {
+    if (!state.audioOnly) Panel {
         Text("Качество видеопотока", color = foreground, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
         Text("«Автоматически» повышает качество на стабильном Wi-Fi и снижает его при задержках, потерях кадров и перегреве.",
             color = muted, fontSize = 12.sp, lineHeight = 18.sp)
@@ -308,13 +311,13 @@ private fun BabyCameraScreen(
     }
 
     Panel {
-        Text("Звук на телефоне камеры", color = foreground, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+        Text("Звук у ребёнка", color = foreground, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Микрофон камеры", color = foreground)
                 Text("Передача звука в монитор", color = muted, fontSize = 12.sp)
             }
-            Switch(checked = state.cameraMicEnabled, onCheckedChange = cameraMic)
+            Switch(checked = state.cameraMicEnabled, onCheckedChange = cameraMic, enabled = !state.audioOnly)
         }
         if (!state.cameraMicEnabled) Text("Когда микрофон выключен, уведомления о громком звуке недоступны.",
             color = coral, fontSize = 12.sp, lineHeight = 18.sp)
@@ -323,7 +326,7 @@ private fun BabyCameraScreen(
         Text("Обе стороны могут слышать друг друга одновременно. Следите за громкостью: близко расположенные устройства могут фонить.",
             color = muted, fontSize = 12.sp, lineHeight = 18.sp)
     }
-    Panel {
+    if (!state.audioOnly) Panel {
         Text("Состояние камеры", color = foreground, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
         Detail("Режим", VideoQuality.fromWire(state.actualVideoQuality)?.title ?: "—")
         Detail("Ночной режим", if (state.nightMode) "Включён" else "Выключен")
@@ -338,7 +341,7 @@ private fun BabyCameraScreen(
     SleepMusicPanel(state, music, musicVolume, localControls = true)
     Text("Экран можно погасить. Не закрывайте приложение через список запущенных.",
         color = muted, fontSize = 12.sp, lineHeight = 18.sp)
-    OutlinedButton(onClick = stop, modifier = Modifier.fillMaxWidth()) { Text("Остановить камеру") }
+    OutlinedButton(onClick = stop, modifier = Modifier.fillMaxWidth()) { Text(if (state.audioOnly) "Завершить сеанс" else "Остановить камеру") }
 }
 
 @Composable
@@ -349,13 +352,15 @@ private fun ParentMonitorScreen(
     music: (SleepSound, Int, Int) -> Unit, musicVolume: (Int) -> Unit,
     onFullscreen: () -> Unit
 ) {
-    StatusHeader("Монитор", state)
+    StatusHeader(if (state.audioOnly) "Рация" else "Монитор", state)
+    if (state.audioOnly) AudioMonitorPane(state) else {
     VideoPane(state, cameraPreview = false,
         modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(22.dp)),
         onExpand = onFullscreen)
     Text("Нажмите значок разворачивания справа вверху для полноэкранного просмотра.",
         color = muted, fontSize = 12.sp, lineHeight = 18.sp)
 
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Surface(modifier = Modifier.weight(1f), color = panel, shape = RoundedCornerShape(15.dp)) {
             Column(Modifier.padding(15.dp)) {
@@ -373,7 +378,7 @@ private fun ParentMonitorScreen(
         }
     }
 
-    Panel {
+    if (!state.audioOnly) Panel {
         Text("Видеопоток", color = foreground, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
         Detail("Настройка камеры", VideoQuality.fromWire(state.videoQuality)?.title ?: "—")
         Detail("Активный режим", VideoQuality.fromWire(state.actualVideoQuality)?.title ?: "Измеряется…")
@@ -402,6 +407,7 @@ private fun ParentMonitorScreen(
                 fontSize = 12.sp, lineHeight = 18.sp)
         }
         HorizontalDivider(color = faint)
+        if (!state.audioOnly) {
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(selected = state.nightMode, onClick = { night(!state.nightMode) },
                 label = { Text("Ночная съёмка") }, leadingIcon = { Icon(Icons.Default.NightsStay, null, Modifier.size(16.dp)) })
@@ -411,6 +417,7 @@ private fun ParentMonitorScreen(
         if (state.nightMode) {
             Text(nightProcessingLabel(state.nightProcessingStatus), color = muted,
                 fontSize = 12.sp, lineHeight = 18.sp)
+        }
         }
         Text("Нажмите и удерживайте для разговора", color = muted, fontSize = 12.sp)
         val isTalking by rememberUpdatedState(state.talking)
@@ -440,6 +447,23 @@ private fun ParentMonitorScreen(
     }
     SleepMusicPanel(state, music, musicVolume, localControls = false)
     OutlinedButton(onClick = stop, modifier = Modifier.fillMaxWidth()) { Text("Завершить сеанс") }
+}
+
+@Composable
+private fun AudioMonitorPane(state: MonitorState) {
+    Panel {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Icon(Icons.Default.Mic, contentDescription = null, tint = if (state.connected) teal else muted,
+                modifier = Modifier.size(32.dp))
+            Text(if (!state.connected) "Ожидаем звук…" else if (!state.speakerEnabled) "Звук отключён на мониторе" else "Звук поступает",
+                color = foreground, fontWeight = FontWeight.Medium)
+        }
+        val level = state.audioLevel
+        if (state.connected && level != null) {
+            LinearProgressIndicator(progress = { level }, modifier = Modifier.fillMaxWidth(),
+                color = teal, trackColor = faint)
+        }
+    }
 }
 
 @Composable

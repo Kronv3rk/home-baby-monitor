@@ -63,6 +63,7 @@ class MonitorService : Service() {
         const val EXTRA_IP = "ip"
         const val EXTRA_PIN = "pin"
         const val EXTRA_VALUE = "value"
+        const val EXTRA_AUDIO_ONLY = "audio_only"
         private const val MAIN_CHANNEL = "home_baby_running"
         private const val ALERT_CHANNEL = "home_baby_alerts"
         private const val NOTIFY_RUNNING = 102
@@ -101,7 +102,7 @@ class MonitorService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_BABY -> launch(Role.BABY, "", "")
+            ACTION_BABY -> launch(Role.BABY, "", "", intent.getBooleanExtra(EXTRA_AUDIO_ONLY, false))
             ACTION_PARENT -> launch(Role.PARENT, intent.getStringExtra(EXTRA_IP).orEmpty(), intent.getStringExtra(EXTRA_PIN).orEmpty())
             ACTION_TALK -> {
                 val value = intent.getBooleanExtra(EXTRA_VALUE, false)
@@ -121,7 +122,7 @@ class MonitorService : Service() {
             }
             ACTION_QUALITY -> {
                 val value = intent.getStringExtra(EXTRA_PROFILE)?.let(VideoQuality::fromWire)
-                if (role == Role.BABY && value != null) {
+                if (role == Role.BABY && !MonitorBus.state.value.audioOnly && value != null) {
                     settings().edit().putString("camera-quality", value.name).apply()
                     engine?.setQuality(value)
                     MonitorBus.mutate { it.copy(videoQuality = value.name, actualVideoQuality = engine?.activeQuality()?.name.orEmpty()) }
@@ -129,7 +130,7 @@ class MonitorService : Service() {
                 }
             }
             ACTION_CAMERA_MIC -> if (role == Role.BABY) {
-                val enabled = intent.getBooleanExtra(EXTRA_VALUE, true)
+                val enabled = MonitorBus.state.value.audioOnly || intent.getBooleanExtra(EXTRA_VALUE, true)
                 engine?.setCameraMicrophone(enabled)
                 settings().edit().putBoolean("camera-microphone", enabled).apply()
                 MonitorBus.mutate { it.copy(cameraMicEnabled = enabled) }
@@ -190,7 +191,7 @@ class MonitorService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun launch(newRole: Role, ip: String, pin: String) {
+    private fun launch(newRole: Role, ip: String, pin: String, audioOnly: Boolean = false) {
         if (running.get()) return
         if (newRole == Role.PARENT && PairingCode.normalize(pin) == null) {
             MonitorBus.mutate { it.copy(error = "Введите код из 20 символов с экрана камеры") }
@@ -198,11 +199,11 @@ class MonitorService : Service() {
             return
         }
         role = newRole
-        val serviceType = if (newRole == Role.BABY)
+        val serviceType = if (newRole == Role.BABY && !audioOnly)
             ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
         else ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
         try {
-            val notification = runningNotification(newRole)
+            val notification = runningNotification(newRole, audioOnly)
             if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIFY_RUNNING, notification, serviceType)
             else startForeground(NOTIFY_RUNNING, notification)
         } catch (e: Exception) {
@@ -222,8 +223,9 @@ class MonitorService : Service() {
             ?: VideoQuality.AUTO
         MonitorBus.state.value = MonitorState(
             role = newRole,
+            audioOnly = audioOnly,
             videoQuality = initialQuality.name,
-            cameraMicEnabled = settings().getBoolean("camera-microphone", true),
+            cameraMicEnabled = audioOnly || settings().getBoolean("camera-microphone", true),
             speakerEnabled = settings().getBoolean(speakerKey, true),
             playbackVolume = settings().getInt(volumeKey, 100).coerceIn(0, 100),
             musicVolume = settings().getInt("music-volume", 20).coerceIn(0, 100),
@@ -291,13 +293,14 @@ class MonitorService : Service() {
                     // Receiver frame rate is measured separately by the decoded video sink.
                 },
                 onError = { error -> MonitorBus.mutate { it.copy(error = error) } },
-                initialQuality = VideoQuality.fromWire(MonitorBus.state.value.videoQuality) ?: VideoQuality.FHD_30
+                initialQuality = VideoQuality.fromWire(MonitorBus.state.value.videoQuality) ?: VideoQuality.FHD_30,
+                audioOnly = newRole == Role.BABY && MonitorBus.state.value.audioOnly
             ).also {
                 it.start()
                 it.setCameraMicrophone(MonitorBus.state.value.cameraMicEnabled)
                 it.setPlayback(MonitorBus.state.value.speakerEnabled, MonitorBus.state.value.playbackVolume)
                 MonitorBus.mutate { current -> current.copy(
-                    actualVideoQuality = if (newRole == Role.BABY) it.activeQuality().name else "",
+                    actualVideoQuality = if (newRole == Role.BABY && !current.audioOnly) it.activeQuality().name else "",
                     codecSupport = it.localCodecDescription(),
                     hardwareLimit = it.localEndpointLimit().maxPixelsPerSecond
                 ) }
@@ -373,7 +376,7 @@ class MonitorService : Service() {
                         incidentAcknowledged = false,
                         microphoneCaptureHealthy = null,
                         remoteCameraFault = false,
-                        status = "Связь есть. Загружаем видео…", error = "") }
+                        status = if (it.audioOnly) "Ожидаем звук…" else "Связь есть. Загружаем видео…", error = "") }
                 }
             } else {
                 MonitorBus.mutate { it.copy(connected = true, status = "Связь установлена", error = "") }
@@ -388,10 +391,20 @@ class MonitorService : Service() {
     }
 
     private fun onVideoFrameReceived() {
-        if (!running.get() || role != Role.PARENT || !iceConnected.get()) return
+        if (!running.get() || role != Role.PARENT || !iceConnected.get() || MonitorBus.state.value.audioOnly) return
         watchdog.videoFrame(SystemClock.elapsedRealtime())
         if (firstVideoFrameReceived.compareAndSet(false, true)) {
             MonitorBus.mutate { it.copy(connected = true, status = "Видео идёт", error = "") }
+        }
+    }
+
+    private fun onAudioStats(packets: Long, level: Float?) {
+        if (!running.get() || role != Role.PARENT || !iceConnected.get() || !MonitorBus.state.value.audioOnly) return
+        if (!watchdog.audioPackets(SystemClock.elapsedRealtime(), packets)) return
+        MonitorBus.mutate {
+            if (!it.audioOnly || !iceConnected.get()) it
+            else it.copy(connected = true, audioLevel = level,
+                status = if (it.incidentTitle.isBlank()) "Звук поступает" else it.status)
         }
     }
 
@@ -404,7 +417,7 @@ class MonitorService : Service() {
         if (role == Role.PARENT) watchdog.disconnected(SystemClock.elapsedRealtime())
         engine?.closePeer()
         MonitorBus.mutate {
-            it.copy(connected = false, talking = false, networkVideo = "", videoTiming = "",
+            it.copy(connected = false, talking = false, audioLevel = null, networkVideo = "", videoTiming = "",
                 microphoneCaptureHealthy = null, remoteCameraFault = false,
                 status = "Связь прервана. Подключаемся заново")
         }
@@ -418,6 +431,16 @@ class MonitorService : Service() {
                 alert("Громкий звук в комнате", "Камера зафиксировала продолжительный громкий звук", 400)
             }
             role == Role.PARENT && message == "PING" -> watchdog.heartbeat(SystemClock.elapsedRealtime())
+            role == Role.PARENT && (message == "MODE:AUDIO" || message == "MODE:VIDEO") -> {
+                val audio = message == "MODE:AUDIO"
+                if (MonitorBus.state.value.audioOnly != audio) {
+                    watchdog.setAudioOnly(audio, SystemClock.elapsedRealtime())
+                    firstVideoFrameReceived.set(false)
+                    MonitorBus.mutate { it.copy(audioOnly = audio, connected = false,
+                        audioLevel = null, actualVideo = "", networkVideo = "", videoTiming = "",
+                        remoteCameraFault = false, status = if (audio) "Ожидаем звук…" else "Ожидаем видео…") }
+                }
+            }
             role == Role.PARENT && message.startsWith("MIC_CAPTURE:") -> {
                 val healthy = when (message.removePrefix("MIC_CAPTURE:")) {
                     "ON" -> true
@@ -427,7 +450,7 @@ class MonitorService : Service() {
                 }
                 MonitorBus.mutate { it.copy(microphoneCaptureHealthy = healthy) }
             }
-            role == Role.PARENT && message == "CAMERA_FAULT" ->
+            role == Role.PARENT && !MonitorBus.state.value.audioOnly && message == "CAMERA_FAULT" ->
                 MonitorBus.mutate { it.copy(remoteCameraFault = true) }
             role == Role.PARENT && message == "CAMERA_OK" ->
                 MonitorBus.mutate { it.copy(remoteCameraFault = false) }
@@ -452,7 +475,7 @@ class MonitorService : Service() {
                         MonitorBus.mutate { it.copy(videoQuality = requested.name, actualVideoQuality = actual.name) }
                 }
             }
-            role == Role.BABY && message.startsWith("RX_CODECS:") -> {
+            role == Role.BABY && !MonitorBus.state.value.audioOnly && message.startsWith("RX_CODECS:") -> {
                 val budgets = VideoCodecBudgets.parse(message)
                 if (budgets != null) wifiHandler.post {
                     if (running.get() && role == Role.BABY) {
@@ -462,7 +485,7 @@ class MonitorService : Service() {
                     }
                 }
             }
-            role == Role.BABY && message.startsWith("RX_CAPS:") -> {
+            role == Role.BABY && !MonitorBus.state.value.audioOnly && message.startsWith("RX_CAPS:") -> {
                 val limit = VideoEndpointLimit.parse(message)
                 if (limit != null) wifiHandler.post {
                     if (running.get() && role == Role.BABY) {
@@ -472,7 +495,7 @@ class MonitorService : Service() {
                     }
                 }
             }
-            role == Role.BABY && message.startsWith("RX_HEALTH:") -> {
+            role == Role.BABY && !MonitorBus.state.value.audioOnly && message.startsWith("RX_HEALTH:") -> {
                 val health = ReceptionHealth.parse(message)
                 if (health != null) wifiHandler.post {
                     if (running.get() && role == Role.BABY) {
@@ -537,6 +560,7 @@ class MonitorService : Service() {
     }
 
     private fun updateNight(value: Boolean) {
+        if (MonitorBus.state.value.audioOnly) return
         engine?.setNight(value)
         val effect = engine?.nightProcessingStatus().orEmpty()
         MonitorBus.mutate { it.copy(nightMode = value, nightProcessingStatus = effect) }
@@ -544,6 +568,7 @@ class MonitorService : Service() {
     }
 
     private fun updateTorch(value: Boolean) {
+        if (MonitorBus.state.value.audioOnly) return
         val manager = getSystemService(Context.CAMERA_SERVICE) as CameraManager
         val cameraId = try {
             manager.cameraIdList.firstOrNull {
@@ -560,48 +585,68 @@ class MonitorService : Service() {
         engine?.sendControl("TORCH_STATUS:${if (succeeded) if (value) "1" else "0" else "UNAVAILABLE"}")
     }
 
+    private fun tickCameraVideo() {
+        when (engine?.recoverFrozenCapture()) {
+            CaptureRecoveryGate.Action.RESTART -> {
+                captureRepairPending = true
+                MonitorBus.mutate { it.copy(cameraRecoveryStatus = "Перезапускаем съёмку…") }
+            }
+            CaptureRecoveryGate.Action.EXHAUSTED -> {
+                MonitorBus.mutate { it.copy(
+                    cameraRecoveryStatus = "Съёмка остановилась; попытки восстановления исчерпаны",
+                    error = "Нет новых кадров с камеры. Проверьте телефон у ребёнка.") }
+                engine?.sendControl("CAMERA_FAULT")
+            }
+            else -> Unit
+        }
+        engine?.pollSenderCodec { codec ->
+            wifiHandler.post {
+                if (running.get() && role == Role.BABY) {
+                    val changed = engine?.setNegotiatedVideoCodec(codec)
+                    MonitorBus.mutate {
+                        it.copy(negotiatedCodec = codec,
+                            actualVideoQuality = changed?.name
+                                ?: engine?.activeQuality()?.name.orEmpty())
+                    }
+                }
+            }
+        }
+        engine?.sendControl("QUALITY_STATUS:${MonitorBus.state.value.videoQuality}:${engine?.activeQuality()?.name.orEmpty()}")
+        val nightStatus = engine?.nightProcessingStatus() ?: "OFF:0"
+        MonitorBus.mutate { it.copy(nightProcessingStatus = nightStatus) }
+        engine?.sendControl("NIGHT_EFFECT:$nightStatus")
+        if (Build.VERSION.SDK_INT >= 29) {
+            val power = getSystemService(Context.POWER_SERVICE) as PowerManager
+            val hot = power.currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE
+            engine?.setThermalSevere(hot)?.let { selected ->
+                MonitorBus.mutate { it.copy(actualVideoQuality = selected.name) }
+            }
+        }
+    }
+
+    private fun tickParentVideo() {
+        engine?.localEndpointLimit()?.let { limit ->
+            engine?.sendControl(limit.encode())
+        }
+        engine?.localCodecBudgets()?.let { codecs ->
+            engine?.sendControl(codecs.encode())
+        }
+        engine?.pollVideoStats(
+            onResult = { stats -> MonitorBus.mutate { it.copy(networkVideo = stats) } },
+            onFeedback = { health -> engine?.sendControl(health.encode()) },
+            onTiming = { timing -> MonitorBus.mutate { it.copy(videoTiming = timing) } }
+        )
+    }
+
     private fun tick() {
         if (!running.get()) return
         try {
             pipe?.send(WireMessage.Ping)
             if (role == Role.BABY) {
-                when (engine?.recoverFrozenCapture()) {
-                    CaptureRecoveryGate.Action.RESTART -> {
-                        captureRepairPending = true
-                        MonitorBus.mutate { it.copy(cameraRecoveryStatus = "Перезапускаем съёмку…") }
-                    }
-                    CaptureRecoveryGate.Action.EXHAUSTED -> {
-                        MonitorBus.mutate { it.copy(
-                            cameraRecoveryStatus = "Съёмка остановилась; попытки восстановления исчерпаны",
-                            error = "Нет новых кадров с камеры. Проверьте телефон у ребёнка.") }
-                        engine?.sendControl("CAMERA_FAULT")
-                    }
-                    else -> Unit
-                }
-                engine?.pollSenderCodec { codec ->
-                    wifiHandler.post {
-                        if (running.get() && role == Role.BABY) {
-                            val changed = engine?.setNegotiatedVideoCodec(codec)
-                            MonitorBus.mutate {
-                                it.copy(negotiatedCodec = codec,
-                                    actualVideoQuality = changed?.name
-                                        ?: engine?.activeQuality()?.name.orEmpty())
-                            }
-                        }
-                    }
-                }
+                val audioOnly = MonitorBus.state.value.audioOnly
+                engine?.sendControl(if (audioOnly) "MODE:AUDIO" else "MODE:VIDEO")
                 engine?.sendControl("PING")
-                engine?.sendControl("QUALITY_STATUS:${MonitorBus.state.value.videoQuality}:${engine?.activeQuality()?.name.orEmpty()}")
-                val nightStatus = engine?.nightProcessingStatus() ?: "OFF:0"
-                MonitorBus.mutate { it.copy(nightProcessingStatus = nightStatus) }
-                engine?.sendControl("NIGHT_EFFECT:$nightStatus")
-                if (Build.VERSION.SDK_INT >= 29) {
-                    val power = getSystemService(Context.POWER_SERVICE) as PowerManager
-                    val hot = power.currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE
-                    engine?.setThermalSevere(hot)?.let { selected ->
-                        MonitorBus.mutate { it.copy(actualVideoQuality = selected.name) }
-                    }
-                }
+                if (!audioOnly) tickCameraVideo()
                 engine?.sendControl("MIC_STATUS:${if (MonitorBus.state.value.cameraMicEnabled) 1 else 0}")
                 engine?.sendControl("MIC_CAPTURE:${engine?.microphoneCaptureStatus(SystemClock.elapsedRealtime()) ?: "UNKNOWN"}")
                 val sound = sleepPlayer.currentSound()
@@ -617,24 +662,18 @@ class MonitorService : Service() {
                     if (level >= 0 && scale > 0) engine?.sendControl("BATTERY:${level * 100 / scale}:${if (charging) 1 else 0}")
                 }
             } else if (role == Role.PARENT) {
-                engine?.localEndpointLimit()?.let { limit ->
-                    engine?.sendControl(limit.encode())
+                if (MonitorBus.state.value.audioOnly) {
+                    engine?.pollAudioStats(::onAudioStats)
+                } else {
+                    tickParentVideo()
                 }
-                engine?.localCodecBudgets()?.let { codecs ->
-                    engine?.sendControl(codecs.encode())
-                }
-                engine?.pollVideoStats(
-                    onResult = { stats -> MonitorBus.mutate { it.copy(networkVideo = stats) } },
-                    onFeedback = { health -> engine?.sendControl(health.encode()) },
-                    onTiming = { timing -> MonitorBus.mutate { it.copy(videoTiming = timing) } }
-                )
                 val now = SystemClock.elapsedRealtime()
                 val problem = watchdog.problem(now)
                 val state = MonitorBus.state.value
                 val issue = when {
                     problem != null -> problem.name
                     !iceConnected.get() -> null
-                    state.remoteCameraFault -> "CAMERA_FAULT"
+                    !state.audioOnly && state.remoteCameraFault -> "CAMERA_FAULT"
                     state.cameraMicEnabled && state.microphoneCaptureHealthy == false -> "MICROPHONE_STALLED"
                     else -> null
                 }
@@ -651,6 +690,8 @@ class MonitorService : Service() {
                             "Подключение не восстановилось. Проверьте телефоны и сеть."
                         "HEARTBEAT_MISSING" -> "Нет ответа от камеры" to
                             "Служебные сигналы перестали поступать. Проверяем соединение."
+                        "AUDIO_MISSING" -> "Звук не поступает" to
+                            "Соединение есть, но новые аудиопакеты не поступают."
                         "VIDEO_MISSING" -> "Изображение остановилось" to
                             "Соединение есть, но новые видеокадры не поступают."
                         "CAMERA_FAULT" -> "Не удалось восстановить съёмку" to
@@ -661,12 +702,14 @@ class MonitorService : Service() {
                     MonitorBus.mutate { it.copy(
                         incidentTitle = title,
                         incidentAcknowledged = incidentAlarm.isAcknowledged(),
+                        connected = if (issue == "AUDIO_MISSING") false else it.connected,
+                        audioLevel = if (issue == "AUDIO_MISSING") null else it.audioLevel,
                         status = if (issue == "MICROPHONE_STALLED") it.status else title,
                         error = details
                     ) }
                     if (shouldNotify) alert(title, details, 401)
                     if (previous != issue &&
-                        (issue == "VIDEO_MISSING" || issue == "HEARTBEAT_MISSING")) {
+                        (issue == "VIDEO_MISSING" || issue == "AUDIO_MISSING" || issue == "HEARTBEAT_MISSING")) {
                         connector?.forceReconnect()
                     }
                 }
@@ -688,9 +731,9 @@ class MonitorService : Service() {
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
     )
 
-    private fun runningNotification(currentRole: Role): Notification = Notification.Builder(this, MAIN_CHANNEL)
+    private fun runningNotification(currentRole: Role, audioOnly: Boolean): Notification = Notification.Builder(this, MAIN_CHANNEL)
         .setSmallIcon(android.R.drawable.ic_menu_camera)
-        .setContentTitle(if (currentRole == Role.BABY) "Камера ребёнка работает" else "Родительский монитор работает")
+        .setContentTitle(if (audioOnly) "Рация работает" else if (currentRole == Role.BABY) "Камера ребёнка работает" else "Родительский монитор работает")
         .setContentText("Подключение только через домашнюю сеть")
         .setOngoing(true)
         .setContentIntent(notificationIntent())
