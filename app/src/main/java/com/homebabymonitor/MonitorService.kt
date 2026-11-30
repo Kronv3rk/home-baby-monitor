@@ -29,6 +29,8 @@ import com.homebabymonitor.core.SleepCommand
 import com.homebabymonitor.audio.SleepAudioPlayer
 import com.homebabymonitor.core.SessionWatchdog
 import com.homebabymonitor.core.SessionWakeLease
+import com.homebabymonitor.core.SessionEvent
+import com.homebabymonitor.core.CleanupSequence
 import com.homebabymonitor.core.IncidentAlarmController
 import com.homebabymonitor.core.CaptureRecoveryGate
 import com.homebabymonitor.core.LocalAddress
@@ -98,6 +100,7 @@ class MonitorService : Service() {
     private val wifiHandler = Handler(Looper.getMainLooper())
     private var wifiRetry: Runnable? = null
     private var mediaStarted = false
+    @Volatile private var sessionRecorded = false
     private val iceConnected = AtomicBoolean(false)
     private var wakeLease: SessionWakeLease? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -106,6 +109,7 @@ class MonitorService : Service() {
     private fun settings() = getSharedPreferences("monitor-settings", Context.MODE_PRIVATE)
     private val sleepPlayer by lazy { SleepAudioPlayer { error -> MonitorBus.mutate { it.copy(error = error) } } }
     private var formerAudioMode: Int? = null
+    private var formerSpeakerphone: Boolean? = null
 
     override fun onBind(intent: Intent?) = null
 
@@ -115,6 +119,10 @@ class MonitorService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!running.get() && intent?.action !in setOf(ACTION_BABY, ACTION_PARENT)) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         when (intent?.action) {
             ACTION_BABY -> launch(Role.BABY, "", "", intent.getBooleanExtra(EXTRA_AUDIO_ONLY, false))
             ACTION_PARENT -> launch(Role.PARENT, intent.getStringExtra(EXTRA_IP).orEmpty(), intent.getStringExtra(EXTRA_PIN).orEmpty())
@@ -201,6 +209,7 @@ class MonitorService : Service() {
             ACTION_ACK_ALERT -> synchronized(incidentLock) {
                 if (running.get() && role == Role.PARENT &&
                     incidentAlarm.acknowledge(intent.getStringExtra(EXTRA_INCIDENT_TOKEN).orEmpty())) {
+                    record(SessionEvent.ALARM_ACKNOWLEDGED)
                     MonitorBus.mutate { it.copy(incidentAcknowledged = true) }
                     getSystemService(NotificationManager::class.java).cancel(401)
                 }
@@ -262,6 +271,7 @@ class MonitorService : Service() {
             val micEnabled = actualAudioOnly || settings().getBoolean("camera-microphone", true)
             rtc.setCameraMicrophone(micEnabled)
             if (success) {
+                record(if (audioOnly) SessionEvent.MODE_AUDIO else SessionEvent.MODE_VIDEO)
                 captureRepairPending = false
                 MonitorBus.mutate { it.copy(audioOnly = audioOnly, modeChanging = false,
                     cameraMicEnabled = micEnabled, actualVideo = "", networkVideo = "",
@@ -301,6 +311,14 @@ class MonitorService : Service() {
             MonitorBus.mutate { it.copy(error = "Не удалось запустить фоновый режим: ${e.message}") }
             stopSelf(); return
         }
+        try {
+            SessionDiagnostics.start(this, when {
+                newRole == Role.PARENT -> SessionEvent.START_PARENT
+                audioOnly -> SessionEvent.START_RADIO
+                else -> SessionEvent.START_CAMERA
+            })
+            sessionRecorded = true
+        } catch (e: Exception) { Log.w("MonitorService", "Could not record session start", e) }
         running.set(true)
         iceConnected.set(false)
         incidentAlarm.update(emptySet(), SystemClock.elapsedRealtime())
@@ -327,6 +345,12 @@ class MonitorService : Service() {
             status = if (newRole == Role.BABY) "Запускаем камеру…" else "Ищем камеру…"
         )
         awaitLocalWifi(newRole, ip, pin)
+    }
+
+    private fun record(event: SessionEvent) {
+        if (!sessionRecorded) return
+        try { SessionDiagnostics.record(this, event) }
+        catch (e: Exception) { Log.w("MonitorService", "Could not record technical event", e) }
     }
 
     /** A Network handle becomes invalid after Wi-Fi disconnects, even if its IPv4 address is reused. */
@@ -358,6 +382,7 @@ class MonitorService : Service() {
                 if (!running.get() || mediaStarted) return
                 val route = refreshWifiBinding()
                 if (route == null) {
+                    record(SessionEvent.WIFI_WAITING)
                     MonitorBus.mutate {
                         it.copy(localIp = "—", status = "Ожидание Wi-Fi",
                             error = "Подключите этот телефон к домашнему Wi-Fi. Камера запустится автоматически.")
@@ -366,6 +391,7 @@ class MonitorService : Service() {
                     return
                 }
                 mediaStarted = true
+                record(SessionEvent.WIFI_READY)
                 MonitorBus.mutate {
                     it.copy(localIp = route.address, error = "",
                         status = if (newRole == Role.BABY) "Запускаем камеру" else "Подключаемся к камере")
@@ -413,10 +439,12 @@ class MonitorService : Service() {
                 ) }
             }
         } catch (e: LinkageError) {
+            record(SessionEvent.START_FAILED)
             Log.e("MonitorService", "WebRTC native library initialization failed", e)
             MonitorBus.mutate { it.copy(error = "Не удалось загрузить видеомодуль на этом телефоне.") }
             stopSelf(); return
         } catch (e: Exception) {
+            record(SessionEvent.START_FAILED)
             Log.e("MonitorService", "Camera or audio startup failed", e)
             MonitorBus.mutate { it.copy(error = "Не удалось запустить видео или звук: ${e.message}") }
             stopSelf(); return
@@ -429,6 +457,7 @@ class MonitorService : Service() {
                 pin = pin,
                 onConnected = { session, remote ->
                     pipe = session
+                    record(SessionEvent.SIGNAL_CONNECTED)
                     MonitorBus.mutate { it.copy(remoteIp = remote, status = "Подключаем видео…") }
                     engine?.preparePeer(true)
                 },
@@ -436,6 +465,7 @@ class MonitorService : Service() {
                 onDisconnected = { onSignalDisconnected() },
                 onStatus = { message -> MonitorBus.mutate { it.copy(status = message) } },
                 onPairingFailed = {
+                    record(SessionEvent.PAIRING_REJECTED)
                     MonitorBus.mutate { it.copy(error = "Код подключения не подошёл") }
                     stopSelf()
                 },
@@ -461,6 +491,7 @@ class MonitorService : Service() {
                 val newCode = generateSequence { PairingCode.generate() }.first { it != oldCode }
                 stopBabyTransport()
                 onSignalDisconnected()
+                record(SessionEvent.ACCESS_RESET)
                 if (torchOn) updateTorch(false)
                 sleepPlayer.stop()
                 MonitorBus.mutate { it.copy(pairingPin = newCode, remoteIp = "",
@@ -495,6 +526,7 @@ class MonitorService : Service() {
             onConnected = { session, remote ->
                 withBabyTransport(generation) {
                     pipe = session
+                    record(SessionEvent.SIGNAL_CONNECTED)
                     MonitorBus.mutate { it.copy(remoteIp = remote, status = "Подключаем второй телефон…") }
                     engine?.preparePeer(false)
                 }
@@ -525,6 +557,7 @@ class MonitorService : Service() {
         if (!running.get()) return
         if (connected) {
             val firstTransition = !iceConnected.getAndSet(true)
+            if (firstTransition) record(SessionEvent.MEDIA_CONNECTED)
             if (role == Role.PARENT) {
                 if (firstTransition) {
                     watchdog.connected(SystemClock.elapsedRealtime())
@@ -538,7 +571,7 @@ class MonitorService : Service() {
                 MonitorBus.mutate { it.copy(connected = true, status = "Связь установлена", error = "") }
             }
         } else {
-            iceConnected.set(false)
+            if (iceConnected.getAndSet(false)) record(SessionEvent.MEDIA_DISCONNECTED)
             if (role == Role.PARENT) watchdog.disconnected(SystemClock.elapsedRealtime())
             engine?.setTalking(false)
             MonitorBus.mutate { it.copy(connected = false, talking = false, status = "Проверяем связь…") }
@@ -598,6 +631,7 @@ class MonitorService : Service() {
 
     private fun onSignalDisconnected() {
         if (!running.get()) return
+        record(SessionEvent.SIGNAL_DISCONNECTED)
         pipe = null
         iceConnected.set(false)
         engine?.setTalking(false)
@@ -622,6 +656,7 @@ class MonitorService : Service() {
             role == Role.PARENT && (message == "MODE:AUDIO" || message == "MODE:VIDEO") -> {
                 val audio = message == "MODE:AUDIO"
                 if (MonitorBus.state.value.audioOnly != audio) {
+                    record(if (audio) SessionEvent.MODE_AUDIO else SessionEvent.MODE_VIDEO)
                     watchdog.setAudioOnly(audio, SystemClock.elapsedRealtime())
                     MonitorBus.mutate { it.copy(audioOnly = audio, connected = false,
                         audioLevel = null, actualVideo = "", networkVideo = "", videoTiming = "",
@@ -914,6 +949,8 @@ class MonitorService : Service() {
                 }
             }
             val after = incidentAlarm.update(faults, now)
+            if (after.added.isNotEmpty()) record(SessionEvent.ALARM_RAISED)
+            if ((before.active - after.active).isNotEmpty()) record(SessionEvent.ALARM_RESOLVED)
             val title = after.active.joinToString("\n", transform = ::incidentTitle)
             val blocksVideo = after.active.any { it !in setOf("AUDIO_MISSING", "MICROPHONE_STALLED") }
             val blocksAudio = blocksVideo || after.active.any { it in setOf("AUDIO_MISSING", "MICROPHONE_STALLED") }
@@ -1029,6 +1066,8 @@ class MonitorService : Service() {
                 if (speaker != null) audio.setCommunicationDevice(speaker)
             } else {
                 @Suppress("DEPRECATION")
+                formerSpeakerphone = audio.isSpeakerphoneOn
+                @Suppress("DEPRECATION")
                 audio.isSpeakerphoneOn = true
             }
         } catch (e: Exception) { Log.w("MonitorService", "Could not route audio to speaker", e) }
@@ -1037,8 +1076,15 @@ class MonitorService : Service() {
     private fun restoreAudioOutput() {
         try {
             val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            if (formerAudioMode == null) return
             if (Build.VERSION.SDK_INT >= 31) audio.clearCommunicationDevice()
+            else formerSpeakerphone?.let {
+                @Suppress("DEPRECATION")
+                audio.isSpeakerphoneOn = it
+            }
             formerAudioMode?.let { audio.mode = it }
+            formerAudioMode = null
+            formerSpeakerphone = null
         } catch (_: Exception) {}
     }
 
@@ -1063,28 +1109,36 @@ class MonitorService : Service() {
 
     override fun onDestroy() {
         running.set(false)
-        synchronized(incidentLock) {
-            incidentAlarm.update(emptySet(), SystemClock.elapsedRealtime())
-            getSystemService(NotificationManager::class.java).cancel(401)
-            getSystemService(NotificationManager::class.java).cancel(400)
-        }
-        wifiRetry?.let(wifiHandler::removeCallbacks)
-        wifiRetry = null
         mediaStarted = false
-        sleepPlayer.stop()
-        ticker?.shutdownNow(); ticker = null
-        connector?.stop(); connector = null
-        stopBabyTransport()
-        pipe?.close(); pipe = null
-        try { engine?.stop() } catch (_: Exception) {}
-        engine = null
-        if (torchOn) try { updateTorch(false) } catch (_: Exception) {}
-        try { wakeLease?.stop() } catch (e: Exception) { Log.w("MonitorService", "Could not release CPU wake lease", e) }
-        wakeLease = null
-        try { if (wifiLock?.isHeld == true) wifiLock?.release() } catch (_: Exception) {}
-        try { if (multicastLock?.isHeld == true) multicastLock?.release() } catch (_: Exception) {}
-        restoreAudioOutput()
-        clearWifiBinding()
+        val failures = CleanupSequence.run(listOf(
+            {
+                synchronized(incidentLock) {
+                    incidentAlarm.update(emptySet(), SystemClock.elapsedRealtime())
+                    getSystemService(NotificationManager::class.java).cancel(401)
+                    getSystemService(NotificationManager::class.java).cancel(400)
+                }
+            },
+            { wifiHandler.removeCallbacksAndMessages(null); wifiRetry = null },
+            { ticker?.shutdownNow(); ticker = null },
+            { connector?.stop(); connector = null },
+            { stopBabyTransport() },
+            { pipe?.close(); pipe = null },
+            { if (torchOn) updateTorch(false) },
+            { sleepPlayer.stop() },
+            { engine?.stop(); engine = null },
+            { wakeLease?.stop(); wakeLease = null },
+            { if (wifiLock?.isHeld == true) wifiLock?.release(); wifiLock = null },
+            { if (multicastLock?.isHeld == true) multicastLock?.release(); multicastLock = null },
+            { restoreAudioOutput() },
+            { clearWifiBinding() },
+            { stopForeground(STOP_FOREGROUND_REMOVE) }
+        ))
+        if (failures > 0) record(SessionEvent.CLEANUP_FAILED)
+        if (sessionRecorded) {
+            try { SessionDiagnostics.stop(this) }
+            catch (e: Exception) { Log.w("MonitorService", "Could not record session stop", e) }
+            sessionRecorded = false
+        }
         role = null
         MonitorBus.state.value = MonitorState(error = MonitorBus.state.value.error)
         super.onDestroy()

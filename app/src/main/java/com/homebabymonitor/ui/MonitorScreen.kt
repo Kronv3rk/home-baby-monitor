@@ -54,6 +54,7 @@ internal fun MonitorScreen(
     state: MonitorState,
     crashAvailable: Boolean,
     shareCrash: () -> Unit,
+    shareDiagnostics: () -> Unit,
     startBaby: (Boolean) -> Unit,
     startParent: (String, String) -> Unit,
     scanQr: () -> Unit,
@@ -172,6 +173,7 @@ internal fun MonitorScreen(
                     Text("Лицензии", fontSize = 12.sp)
                 }
             }
+            TextButton(onClick = shareDiagnostics) { Text("Экспорт диагностики") }
             if (crashAvailable) {
                 TextButton(onClick = shareCrash) { Text("Отправить отчёт о последнем сбое") }
             }

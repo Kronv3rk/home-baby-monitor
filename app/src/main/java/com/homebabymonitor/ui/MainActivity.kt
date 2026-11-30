@@ -23,6 +23,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.homebabymonitor.MonitorBus
 import com.homebabymonitor.MonitorService
+import com.homebabymonitor.SessionDiagnostics
 import com.homebabymonitor.Role
 import com.homebabymonitor.core.LocalAddress
 import com.homebabymonitor.core.PairingCode
@@ -167,6 +168,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (MonitorBus.state.value.role == null &&
+            runCatching { SessionDiagnostics.recoverInterrupted(this) }.getOrDefault(false)) {
+            MonitorBus.mutate { it.copy(error = "Предыдущий сеанс прерван. Запустите наблюдение заново.") }
+        }
         enableEdgeToEdge()
         setContent {
             val state by MonitorBus.state.collectAsStateWithLifecycle()
@@ -192,6 +197,18 @@ class MainActivity : ComponentActivity() {
                                 else MonitorBus.mutate { it.copy(error = "Android не сохранил сведения о сбое") }
                             } catch (error: Exception) {
                                 MonitorBus.mutate { it.copy(error = "Не удалось подготовить отчёт: ${error.message}") }
+                            }
+                        }
+                    },
+                    shareDiagnostics = {
+                        lifecycleScope.launch {
+                            try {
+                                val uri = withContext(Dispatchers.IO) {
+                                    SessionDiagnostics.prepareReport(this@MainActivity)
+                                }
+                                SessionDiagnostics.shareReport(this@MainActivity, uri)
+                            } catch (_: Exception) {
+                                MonitorBus.mutate { it.copy(error = "Не удалось экспортировать диагностику") }
                             }
                         }
                     },
