@@ -6,7 +6,7 @@ on:
   push:
     branches: [main]
     paths:
-      - '.github/release-requests/v0.5.2.txt'
+      - '.github/release-requests/v0.6.0.txt'
 
 permissions:
   contents: write
@@ -116,4 +116,4 @@ jobs:
           fi
           gh release create "$TAG" "$APK" distribution/SHA256SUMS.txt \
             --target "$GITHUB_SHA" --title "HomeBabyMonitor $TAG" \
-            --prerelease --notes "Signed test APK. Same update certificate as 0.4.2. Not a substitute for adult supervision."
+            --prerelease --notes-file .github/release-requests/v0.6.0.txt

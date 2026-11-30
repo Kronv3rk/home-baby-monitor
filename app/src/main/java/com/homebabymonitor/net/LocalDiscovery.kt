@@ -12,7 +12,7 @@ import java.util.concurrent.TimeUnit
 internal fun isCameraBeacon(message: String, sourceIp: String): Boolean =
     message == LocalPorts.BEACON && LocalAddress.isPrivateIpv4(sourceIp)
 
-fun discoverBaby(timeoutMillis: Int = 2400): String? {
+fun discoverBaby(timeoutMillis: Int = 2400, excludedIps: Set<String> = emptySet()): String? {
     if (timeoutMillis <= 0) return null
     val socket = DatagramSocket(null)
     try {
@@ -30,7 +30,7 @@ fun discoverBaby(timeoutMillis: Int = 2400): String? {
                 return null
             }
             val sender = packet.address
-            if (sender is Inet4Address &&
+            if (sender is Inet4Address && sender.hostAddress.orEmpty() !in excludedIps &&
                 isCameraBeacon(
                     String(packet.data, packet.offset, packet.length, StandardCharsets.US_ASCII),
                     sender.hostAddress.orEmpty()

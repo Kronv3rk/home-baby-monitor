@@ -217,7 +217,7 @@ class CoreTest {
         assertEquals(VideoQuality.FHD_30, policy.reset(profiles))
         val good = ReceptionHealth(30.0, 0.1, 40.0)
         repeat(7) { assertNull(policy.accept(good, profiles, 32000L + it * 2000)) }
-        assertEquals(VideoQuality.FHD_60, policy.accept(good, profiles, 46000L))
+        assertEquals(VideoQuality.QHD_30, policy.accept(good, profiles, 46000L))
         val bad = ReceptionHealth(10.0, 10.0, 450.0)
         assertNull(policy.accept(bad, profiles, 50000L))
         assertEquals(VideoQuality.FHD_30, policy.accept(bad, profiles, 56000L))

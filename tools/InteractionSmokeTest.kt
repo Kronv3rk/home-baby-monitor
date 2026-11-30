@@ -1,3 +1,5 @@
+import com.homebabymonitor.core.MonitorBackAction
+import com.homebabymonitor.core.monitorBackAction
 import com.homebabymonitor.core.PairingLink
 import com.homebabymonitor.core.CaptureOption
 import com.homebabymonitor.core.VideoQuality
@@ -31,5 +33,10 @@ fun main() {
     check(VideoQuality.QHD_60.chooseFormat(options + CaptureOption(2560,1440,60)) == CaptureOption(2560,1440,60))
     val onlyFormat = CaptureOption(3840, 2160, 30)
     check(VideoQuality.QHD_60.chooseFormat(listOf(onlyFormat)) == onlyFormat)
+    check(monitorBackAction(documentOpen = true, fullscreen = true, manualPairing = true, activeSession = true) == MonitorBackAction.CLOSE_DOCUMENT)
+    check(monitorBackAction(fullscreen = true, activeSession = true) == MonitorBackAction.CLOSE_FULLSCREEN)
+    check(monitorBackAction(manualPairing = true) == MonitorBackAction.CLOSE_MANUAL_PAIRING)
+    check(monitorBackAction(activeSession = true) == MonitorBackAction.BACKGROUND_SESSION)
+    check(monitorBackAction() == MonitorBackAction.SYSTEM)
     println("InteractionSmokeTest PASSED")
 }

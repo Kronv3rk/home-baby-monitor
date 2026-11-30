@@ -38,6 +38,9 @@ class BabySignalServer(
             size > 128
     }
     @Volatile private var server: ServerSocket? = null
+    @Volatile private var failed = false
+
+    fun hasFailed(): Boolean = failed
     @Volatile private var activePipe: SignalPipe? = null
     private var activeClientAddress: String? = null
 
@@ -59,9 +62,12 @@ class BabySignalServer(
     private fun serve() {
         try {
             ServerSocket().use { listener ->
-                listener.reuseAddress = true
-                listener.bind(InetSocketAddress(bindIp, LocalPorts.SIGNAL))
-                server = listener
+                synchronized(sessionLock) {
+                    if (!running.get()) return
+                    listener.reuseAddress = true
+                    listener.bind(InetSocketAddress(bindIp, LocalPorts.SIGNAL))
+                    server = listener
+                }
                 while (running.get()) {
                     val client = try {
                         listener.accept()
@@ -84,6 +90,7 @@ class BabySignalServer(
             if (running.get()) onError("Не удалось открыть порт локальной сети: ${error.message}")
         } finally {
             server = null
+            if (running.get()) failed = true
         }
     }
 
@@ -156,8 +163,8 @@ class BabySignalServer(
 
     fun stop() {
         running.set(false)
-        server?.let { runCatching { it.close() } }
         synchronized(sessionLock) {
+            server?.let { runCatching { it.close() } }
             activePipe?.close()
             activePipe = null
             activeClientAddress = null

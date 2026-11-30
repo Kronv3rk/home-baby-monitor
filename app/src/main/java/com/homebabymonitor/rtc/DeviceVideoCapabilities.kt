@@ -8,10 +8,13 @@ import android.util.Log
 import com.homebabymonitor.core.AdaptiveVideoPolicy
 import com.homebabymonitor.core.VideoEndpointLimit
 import com.homebabymonitor.core.VideoCodecBudgets
+import com.homebabymonitor.core.VideoCodecProfiles
+import com.homebabymonitor.core.VideoQuality
 
 /** Runtime capability probing: no device-model lists and no hard-coded manufacturer exceptions. */
 internal object DeviceVideoCapabilities {
-    data class Result(val limit: VideoEndpointLimit, val codecs: String, val budgets: VideoCodecBudgets)
+    data class Result(val limit: VideoEndpointLimit, val codecs: String, val budgets: VideoCodecBudgets,
+                      val profiles: VideoCodecProfiles = VideoCodecProfiles.EMPTY)
 
     private fun mime(codecName: String): String? = when (codecName.uppercase()) {
         "H264" -> MediaFormat.MIMETYPE_VIDEO_AVC
@@ -28,6 +31,7 @@ internal object DeviceVideoCapabilities {
         return try {
             val codecs = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
             val rates = mutableMapOf<String, Long>()
+            val exact = mutableMapOf<String, MutableSet<VideoQuality>>()
             var fastest = 0L
             for (codec in codecs) {
                 if (codec.isEncoder != encoding || !isHardware(codec)) continue
@@ -59,6 +63,7 @@ internal object DeviceVideoCapabilities {
                         } catch (_: Exception) { false }
                         if (works) {
                             val throughput = profile.width.toLong() * profile.height * profile.fps
+                            exact.getOrPut(normalized) { linkedSetOf() }.add(profile)
                             fastest = maxOf(fastest, throughput)
                             rates[normalized] = maxOf(rates[normalized] ?: 0L, throughput)
                         }
@@ -69,7 +74,7 @@ internal object DeviceVideoCapabilities {
                 if (fastest > 0) VideoEndpointLimit(fastest) else VideoEndpointLimit.UNKNOWN,
                 if (rates.isEmpty()) "аппаратный кодек не обнаружен"
                     else VideoCodecBudgets.KNOWN.filter { it in rates }.joinToString(", "),
-                VideoCodecBudgets(rates)
+                VideoCodecBudgets(rates), VideoCodecProfiles(exact.mapValues { it.value.toSet() })
             )
         } catch (e: Exception) {
             Log.w("DeviceVideoCapabilities", "Codec capabilities unavailable", e)

@@ -48,7 +48,7 @@ class AdaptiveVideoPolicy {
     companion object {
         val ordered = listOf(
             VideoQuality.ECONOMY, VideoQuality.HD, VideoQuality.FHD_30,
-            VideoQuality.FHD_60, VideoQuality.QHD_30, VideoQuality.QHD_60,
+            VideoQuality.QHD_30, VideoQuality.FHD_60, VideoQuality.QHD_60,
             VideoQuality.UHD_30, VideoQuality.UHD_60
         )
 
@@ -118,7 +118,7 @@ class AdaptiveVideoPolicy {
         }
         val isBad = health.lossPercent >= 5 || health.roundTripMs >= 400 ||
             health.framesDroppedPercent >= 12 ||
-            (health.fps > 0.0 && health.fps < active.fps * 0.70)
+            health.fps < active.fps * 0.70
         val isGood = health.lossPercent <= 1.5 && health.roundTripMs <= 200 &&
             health.framesDroppedPercent <= 5 && health.fps >= active.fps * 0.87
         if (isBad) { bad++; good = 0 }

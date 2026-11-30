@@ -11,13 +11,19 @@ import com.homebabymonitor.core.CaptureOption
 import com.homebabymonitor.core.AdaptiveVideoPolicy
 import com.homebabymonitor.core.VideoEndpointLimit
 import com.homebabymonitor.core.ReceptionHealth
+import com.homebabymonitor.core.VideoReceptionCounters
+import com.homebabymonitor.core.VideoReceptionSampler
 import com.homebabymonitor.core.VideoCodecBudgets
+import com.homebabymonitor.core.VideoCodecProfiles
 import com.homebabymonitor.core.VideoCodecPreference
 import com.homebabymonitor.core.PlaybackTimingSampler
 import com.homebabymonitor.core.PlaybackTimingCounters
 import com.homebabymonitor.core.CaptureRecoveryGate
 import com.homebabymonitor.core.InitializationGate
 import com.homebabymonitor.core.WireMessage
+import com.homebabymonitor.core.VideoModeTransition
+import com.homebabymonitor.core.VideoRateGuard
+import com.homebabymonitor.core.ControlTraffic
 import org.webrtc.*
 import org.webrtc.audio.JavaAudioDeviceModule
 import java.nio.ByteBuffer
@@ -33,8 +39,11 @@ class RtcEngine(
     private val onVideoFrame: () -> Unit,
     private val onCaptureMetrics: (String) -> Unit,
     private val onError: (String) -> Unit,
-    initialQuality: VideoQuality = VideoQuality.FHD_30
+    initialQuality: VideoQuality = VideoQuality.FHD_30,
+    audioOnly: Boolean = false
 ) {
+    private val videoMode = VideoModeTransition(audioOnly)
+    private val audioOnly get() = videoMode.audioOnly
     private val audioDetector = AudioTrigger()
     private var sampleCount = 0
     private var lastReportAt = android.os.SystemClock.elapsedRealtime()
@@ -55,6 +64,7 @@ class RtcEngine(
     private var cameraEnumerator: CameraEnumerator? = null
     private var cameraName: String? = null
     private var videoSender: RtpSender? = null
+    private var videoTransceiver: RtpTransceiver? = null
     private var requestedQuality = initialQuality
     private var qualityProfile = VideoQuality.FHD_30
     private var currentCapture = CaptureOption(1280, 720, 30)
@@ -63,25 +73,24 @@ class RtcEngine(
     private var receiverLimit = VideoEndpointLimit.UNKNOWN
     private var localCodecBudgets = VideoCodecBudgets(emptyMap())
     private var receiverCodecBudgets = VideoCodecBudgets(emptyMap())
+    private var localCodecProfiles = VideoCodecProfiles.EMPTY
+    private var receiverCodecProfiles = VideoCodecProfiles.EMPTY
     private var negotiatedVideoCodec: String? = null
     private var thermalSevere = false
     private val adaptive = AdaptiveVideoPolicy()
+    private val videoRate = VideoRateGuard()
+    private var appliedVideoCeiling: Int? = null
+    private var appliedVideoFps: Int? = null
     private var autoInitialized = false
     @Volatile private var lastMicrophoneSamplesAt = 0L
     @Volatile private var audioPeerConnectedAt = 0L
     private var supportedCodecNames = ""
-    @Volatile private var measuredReceiveFps = 0.0
-    private var previousReceivedPackets = -1L
-    private var previousLostPackets = -1L
-    private var previousDecodedFrames = -1L
-    private var previousDroppedFrames = -1L
+    @Volatile private var receptionSampler = VideoReceptionSampler()
     private val timingSampler = PlaybackTimingSampler()
     @Volatile private var cameraMicEnabled = true
     @Volatile private var playbackEnabled = true
     @Volatile private var playbackVolume = 100
     private var inboundAudioTrack: AudioTrack? = null
-    private var previousBytes = -1L
-    private var previousStatsTime = 0L
     private var texture: SurfaceTextureHelper? = null
     private var videoSource: VideoSource? = null
     private var videoTrack: VideoTrack? = null
@@ -90,6 +99,9 @@ class RtcEngine(
     private var factory: PeerConnectionFactory? = null
     @Volatile private var peer: PeerConnection? = null
     @Volatile private var channel: DataChannel? = null
+    @Volatile private var feedbackChannel: DataChannel? = null
+    @Volatile private var feedbackSupported = false
+    private val feedbackSent = AtomicBoolean(false)
     private var observedVideoTrack: VideoTrack? = null
     private var receivedFrames = 0
     private var lastReceivedReport = android.os.SystemClock.elapsedRealtime()
@@ -99,7 +111,6 @@ class RtcEngine(
         val now = android.os.SystemClock.elapsedRealtime()
         if (now - lastReceivedReport >= 1500) {
             val fps = (receivedFrames * 1000L / (now - lastReceivedReport)).toInt()
-            measuredReceiveFps = receivedFrames * 1000.0 / (now - lastReceivedReport)
             receivedFrames = 0
             lastReceivedReport = now
             onControl("LOCAL_RECEIVED:${frame.buffer.width}×${frame.buffer.height} · ${fps} к/с")
@@ -140,11 +151,12 @@ class RtcEngine(
             val encoderFactory = DefaultVideoEncoderFactory(egl.eglBaseContext, true, true)
             val decoderFactory = DefaultVideoDecoderFactory(egl.eglBaseContext)
             val platformCodecs = if (role == Role.BABY)
-                encoderFactory.supportedCodecs.map { it.name }.toSet()
-                else decoderFactory.supportedCodecs.map { it.name }.toSet()
+                HardwareVideoEncoderFactory(egl.eglBaseContext, true, true).supportedCodecs.map { it.name }.toSet()
+                else HardwareVideoDecoderFactory(egl.eglBaseContext).supportedCodecs.map { it.name }.toSet()
             val capabilities = DeviceVideoCapabilities.probe(role == Role.BABY, platformCodecs)
             hardwareLimit = capabilities.limit
             localCodecBudgets = capabilities.budgets
+            localCodecProfiles = capabilities.profiles
             supportedCodecNames = capabilities.codecs
             factory = PeerConnectionFactory.builder()
                 .setAudioDeviceModule(module)
@@ -157,11 +169,15 @@ class RtcEngine(
         audioSource = factory?.createAudioSource(MediaConstraints())
         audioTrack = factory?.createAudioTrack("microphone", audioSource)
         audioTrack?.setEnabled(role == Role.BABY && cameraMicEnabled)
-        if (role == Role.BABY) openCamera()
+        if (role == Role.BABY && !audioOnly && !openCamera()) {
+            releaseVideoCapture()
+            throw IllegalStateException("Camera initialization failed")
+        }
     }
 
     fun localEndpointLimit(): VideoEndpointLimit = hardwareLimit
     fun localCodecBudgets(): VideoCodecBudgets = localCodecBudgets
+    internal fun localCodecProfiles(): VideoCodecProfiles = localCodecProfiles
     fun localCodecDescription(): String = supportedCodecNames
     fun negotiatedCodec(): String = negotiatedVideoCodec ?: "не определён"
 
@@ -173,9 +189,8 @@ class RtcEngine(
             else VideoEndpointLimit.UNKNOWN.maxPixelsPerSecond
         val decoder = if (codec != null) receiverCodecBudgets.rateFor(codec)
             else VideoEndpointLimit.UNKNOWN.maxPixelsPerSecond
-        val thermal = if (thermalSevere) 1280L * 720 * 30 else Long.MAX_VALUE
-        return AdaptiveVideoPolicy.supported(cameraFormats,
-            VideoEndpointLimit(minOf(encoder, thermal)), VideoEndpointLimit(decoder))
+        return localCodecProfiles.eligible(cameraFormats, codec, receiverCodecProfiles,
+            thermalSevere, encoder, minOf(decoder, receiverLimit.maxPixelsPerSecond))
     }
 
     @Synchronized private fun initialCameraQuality(): VideoQuality {
@@ -189,11 +204,11 @@ class RtcEngine(
         return adaptive.active
     }
 
-    private fun openCamera() {
+    private fun openCamera(): Boolean {
         val cameraEnum: CameraEnumerator = if (Camera2Enumerator.isSupported(context)) Camera2Enumerator(context) else Camera1Enumerator(false)
         val back = cameraEnum.deviceNames.firstOrNull { cameraEnum.isBackFacing(it) }
         val choice = back ?: cameraEnum.deviceNames.firstOrNull()
-        if (choice == null) { onError("На телефоне не найдена камера"); return }
+        if (choice == null) { onError("На телефоне не найдена камера"); return false }
         cameraEnumerator = cameraEnum
         cameraName = choice
         cameraFormats = cameraEnum.getSupportedFormats(choice).map {
@@ -201,7 +216,7 @@ class RtcEngine(
             CaptureOption(it.width, it.height, if (raw > 1000) raw / 1000 else raw)
         }
         capturer = cameraEnum.createCapturer(choice, null)
-        if (capturer == null) { onError("Не удалось открыть камеру"); return }
+        if (capturer == null) { onError("Не удалось открыть камеру"); return false }
         videoSource = factory?.createVideoSource(false)
         videoSource?.setVideoProcessor(night)
         texture = SurfaceTextureHelper.create("camera-capture", egl.eglBaseContext)
@@ -214,7 +229,47 @@ class RtcEngine(
             night.configureCaptureFps(currentCapture.fps)
             recovery.start(android.os.SystemClock.elapsedRealtime())
             capturer?.startCapture(currentCapture.width, currentCapture.height, currentCapture.fps)
-        } catch (e: Exception) { onError("Ошибка запуска камеры: ${e.message}") }
+            return videoTrack != null
+        } catch (e: Exception) { onError("Ошибка запуска камеры: ${e.message}"); return false }
+    }
+
+    private fun releaseVideoCapture() {
+        var stopFailure: Exception? = null
+        try { capturer?.stopCapture() } catch (e: Exception) { stopFailure = e }
+        capturer?.dispose(); capturer = null
+        MonitorBus.setCameraVideoTrack(null)
+        videoTrack?.dispose(); videoTrack = null
+        videoSource?.dispose(); videoSource = null
+        texture?.dispose(); texture = null
+        cameraEnumerator = null
+        cameraName = null
+        cameraFormats = emptyList()
+        autoInitialized = false
+        stopFailure?.let { throw it }
+    }
+
+    /** Switch only video resources; leave the peer, data channel and audio tracks intact. */
+    @Synchronized fun changeVideoMode(targetAudioOnly: Boolean): Boolean {
+        if (role != Role.BABY || factory == null) return false
+        if (targetAudioOnly == audioOnly) return true
+        val connection = peer
+        val sender = videoSender
+        // Never attach to an unnegotiated or rejected video m-line.
+        if (connection != null && (sender == null ||
+                connection.signalingState() != PeerConnection.SignalingState.STABLE ||
+                videoTransceiver?.currentDirection !in setOf(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY,
+                    RtpTransceiver.RtpTransceiverDirection.SEND_RECV))) return false
+        val success = videoMode.change(targetAudioOnly,
+            detach = { sender?.setTrack(null, false) ?: (connection == null) },
+            release = ::releaseVideoCapture,
+            open = ::openCamera,
+            attach = { videoTrack?.let { sender?.setTrack(it, false) ?: (connection == null) } == true })
+        if (success && !targetAudioOnly) {
+            appliedVideoCeiling = null
+            appliedVideoFps = null
+            updateEncoderBitrate()
+        }
+        return success
     }
 
     @Synchronized fun preparePeer(initiator: Boolean) {
@@ -265,13 +320,18 @@ class RtcEngine(
         val connection = factory?.createPeerConnection(config, observer)
         if (connection == null) { onError("Не удалось создать WebRTC-соединение"); return }
         peer = connection
-        audioTrack?.let { connection.addTrack(it, listOf("local")) }
+        audioTrack?.let { track ->
+            val sender = connection.addTrack(track, listOf("local"))
+            try {
+                val parameters = sender.parameters
+                parameters.encodings.forEach { it.bitratePriority = 2.0 }
+                if (!sender.setParameters(parameters)) Log.w("RtcEngine", "Audio priority request rejected")
+            } catch (e: Exception) { Log.w("RtcEngine", "Audio priority unavailable", e) }
+        }
         if (role == Role.BABY) videoTrack?.let {
             videoSender = connection.addTrack(it, listOf("local"))
             updateEncoderBitrate()
-            // Let WebRTC's congestion controller adapt below this ceiling on weak Wi-Fi.
-            try { connection.setBitrate(null, minOf(qualityProfile.maxBitrateBps / 2, 3_000_000), qualityProfile.maxBitrateBps) }
-            catch (e: Exception) { Log.w("RtcEngine", "Initial video bitrate unavailable", e) }
+
         }
         if (role == Role.PARENT) {
             connection.addTransceiver(
@@ -293,8 +353,9 @@ class RtcEngine(
                         VideoCodecPreference.rank(it.name, localCodecBudgets)
                     }
                 )
-                connection.transceivers.filter { it.mediaType == videoType }
-                    .forEach { it.setCodecPreferences(preference) }
+                val videoTransceivers = connection.transceivers.filter { it.mediaType == videoType }
+                videoTransceivers.forEach { it.setCodecPreferences(preference) }
+                if (role == Role.BABY) videoTransceiver = videoTransceivers.firstOrNull()
             }
         } catch (e: Exception) {
             Log.w("RtcEngine", "Hardware codec preference failed; WebRTC default will be used", e)
@@ -340,6 +401,26 @@ class RtcEngine(
             nowMillis - audioPeerConnectedAt >= 15_000) "STALLED" else "UNKNOWN"
     }
 
+    /** Incoming RTP packet count and optional audio level, without enabling the parent microphone. */
+    fun pollAudioStats(onResult: (Long, Float?) -> Unit) {
+        if (role != Role.PARENT || closing.get()) return
+        val connection = peer ?: return
+        val generation = peerGeneration
+        try {
+            connection.getStats { report ->
+                if (closing.get() || generation != peerGeneration) return@getStats
+                val audio = report.statsMap.values.firstOrNull { stat ->
+                    stat.type == "inbound-rtp" &&
+                        (stat.members["kind"] == "audio" || stat.members["mediaType"] == "audio")
+                } ?: return@getStats
+                val packets = (audio.members["packetsReceived"] as? Number)?.toLong() ?: return@getStats
+                val level = (audio.members["audioLevel"] as? Number)?.toFloat()
+                    ?.takeIf { it.isFinite() && it in 0f..1f }
+                onResult(packets, level)
+            }
+        } catch (e: Exception) { Log.w("RtcEngine", "Audio transport stats unavailable", e) }
+    }
+
     /** Report actual received video bandwidth; ICE and encoder control remain adaptive. */
     fun pollVideoStats(
         onResult: (String) -> Unit,
@@ -349,6 +430,7 @@ class RtcEngine(
         if (role != Role.PARENT || closing.get()) return
         val connection = peer ?: return
         val generation = peerGeneration
+        val sampler = receptionSampler
         try {
             connection.getStats { report ->
                 if (closing.get() || generation != peerGeneration) return@getStats
@@ -379,45 +461,26 @@ class RtcEngine(
                     val codecId = video.members["codecId"] as? String
                     val mime = codecId?.let { report.statsMap[it]?.members?.get("mimeType") as? String }
                         ?.substringAfter('/', "")
-                    val rtt = report.statsMap.values.firstOrNull { stat ->
-                        stat.type == "candidate-pair" && stat.members["state"] == "succeeded" &&
-                            stat.members["currentRoundTripTime"] is Number
-                    }?.members?.get("currentRoundTripTime") as? Number
-                    val fps = (video.members["framesPerSecond"] as? Number)?.toDouble()
-                        ?: measuredReceiveFps
-                    if (bytes != null) {
-                        val now = android.os.SystemClock.elapsedRealtime()
-                        if (previousStatsTime > 0 && now > previousStatsTime && bytes >= previousBytes) {
-                            val mbps = (bytes - previousBytes) * 8.0 / (now - previousStatsTime) / 1000.0
-                            val label = String.format(java.util.Locale.US, "%.2f Мбит/с", mbps)
-                            onResult(label + (if (mime.isNullOrBlank()) "" else " · $mime") +
-                                (if (packetsLost != null && packetsLost > 0) " · потери: $packetsLost" else ""))
-                        }
-                        previousBytes = bytes
-                        previousStatsTime = now
+                    val transport = (video.members["transportId"] as? String)?.let { report.statsMap[it] }
+                    val selectedPair = (transport?.members?.get("selectedCandidatePairId") as? String)
+                        ?.let { report.statsMap[it] }
+                    val pairs = report.statsMap.values.filter {
+                        it.type == "candidate-pair" && it.members["state"] == "succeeded"
                     }
-                    if (packetsReceived != null && packetsLost != null) {
-                        val gained = if (previousReceivedPackets < 0L) 0
-                            else (packetsReceived - previousReceivedPackets).coerceAtLeast(0L)
-                        val lost = if (previousLostPackets < 0L) 0
-                            else (packetsLost - previousLostPackets).coerceAtLeast(0L)
-                        previousReceivedPackets = packetsReceived
-                        previousLostPackets = packetsLost
-                        val freshDecoded = if (decoded != null && previousDecodedFrames >= 0L)
-                            (decoded - previousDecodedFrames).coerceAtLeast(0) else 0
-                        val freshDropped = if (dropped != null && previousDroppedFrames >= 0L)
-                            (dropped - previousDroppedFrames).coerceAtLeast(0) else 0
-                        if (decoded != null) previousDecodedFrames = decoded
-                        if (dropped != null) previousDroppedFrames = dropped
-                        if (gained + lost > 0 && fps > 0.0) {
-                            val lossPct = 100.0 * lost / (gained + lost)
-                            val droppedPct = if (freshDecoded + freshDropped > 0)
-                                100.0 * freshDropped / (freshDecoded + freshDropped) else 0.0
-                            val health = ReceptionHealth(fps.coerceIn(0.0, 240.0), lossPct,
-                                ((rtt?.toDouble() ?: 0.0) * 1000).coerceIn(0.0, 30000.0),
-                                droppedPct)
-                            if (health.valid) onFeedback(health)
-                        }
+                    val pair = selectedPair ?: pairs.singleOrNull { it.members["nominated"] == true }
+                        ?: pairs.singleOrNull()
+                    val rttMs = (pair?.members?.get("currentRoundTripTime") as? Number)
+                        ?.toDouble()?.times(1000)
+                    if (bytes != null && packetsReceived != null && packetsLost != null) {
+                        val interval = sampler.record(VideoReceptionCounters(
+                            video.id, video.timestampUs, bytes, packetsReceived, packetsLost,
+                            decoded, dropped, (video.members["framesPerSecond"] as? Number)?.toDouble(), rttMs
+                        )) ?: return@getStats
+                        if (generation != peerGeneration || closing.get()) return@getStats
+                        val label = String.format(java.util.Locale.US, "%.2f Мбит/с", interval.mbps)
+                        onResult(label + (if (mime.isNullOrBlank()) "" else " · $mime") +
+                            (if (packetsLost > 0) " · потери: $packetsLost" else ""))
+                        interval.health?.let(onFeedback)
                     }
                 }
             }
@@ -435,33 +498,110 @@ class RtcEngine(
 
     private fun installChannel(newChannel: DataChannel?) {
         if (newChannel == null) return
-        channel = newChannel
+        val feedback = newChannel.label() == "feedback-v1"
+        when {
+            feedback && feedbackSupported && feedbackChannel == null -> feedbackChannel = newChannel
+            newChannel.label() == "controls" && channel == null -> channel = newChannel
+            else -> { newChannel.close(); return }
+        }
         val generation = peerGeneration
         newChannel.registerObserver(object : DataChannel.Observer {
             override fun onBufferedAmountChange(previousAmount: Long) {}
-            override fun onStateChange() {}
+            override fun onStateChange() {
+                if (feedback && generation == peerGeneration && !closing.get() &&
+                    newChannel.state() == DataChannel.State.OPEN) Log.i("RtcEngine", "Expiring feedback channel open")
+            }
             override fun onMessage(buffer: DataChannel.Buffer) {
                 if (closing.get() || generation != peerGeneration || buffer.binary) return
                 val data = buffer.data.slice()
-                if (data.remaining() > 2048) return
+                if (data.remaining() !in 1..2048) return
                 val bytes = ByteArray(data.remaining())
                 data.get(bytes)
-                onControl(String(bytes, StandardCharsets.UTF_8))
+                val message = String(bytes, StandardCharsets.UTF_8)
+                if (feedback) {
+                    if (role == Role.BABY && ControlTraffic.isFeedback(message)) onControl(message)
+                    return
+                }
+                when {
+                    role == Role.BABY && message == "TELEMETRY:1" -> {
+                        feedbackSupported = true
+                        sendControl("TELEMETRY_OK:1")
+                    }
+                    role == Role.PARENT && message == "TELEMETRY_OK:1" -> feedbackSupported = true
+                    else -> onControl(message)
+                }
             }
         })
     }
 
-    fun sendControl(message: String): Boolean {
-        val dc = channel ?: return false
-        if (dc.state() != DataChannel.State.OPEN) return false
-        return try { dc.send(DataChannel.Buffer(ByteBuffer.wrap(message.toByteArray(StandardCharsets.UTF_8)), false)) }
-        catch (_: Exception) { false }
+    private fun isChannelOpen(dc: DataChannel?): Boolean =
+        try { dc?.state() == DataChannel.State.OPEN } catch (_: Exception) { false }
+
+    /** Negotiate first on the legacy channel: older cameras must never see a second channel. */
+    @Synchronized fun prepareFeedbackChannel() {
+        if (role != Role.PARENT || closing.get() || !isChannelOpen(channel)) return
+        if (!feedbackSupported) {
+            sendControl("TELEMETRY:1")
+            return
+        }
+        val previous = feedbackChannel
+        if (previous != null && previous.state() != DataChannel.State.CLOSED) return
+        try {
+            if (previous != null) {
+                previous.unregisterObserver()
+                feedbackChannel = null
+            }
+            val init = DataChannel.Init().apply {
+                ordered = true
+                maxRetransmitTimeMs = 1200
+            }
+            installChannel(peer?.createDataChannel("feedback-v1", init))
+        } catch (e: Exception) { Log.w("RtcEngine", "Feedback channel unavailable", e) }
+    }
+
+    fun sendReceptionHealth(health: ReceptionHealth): Boolean {
+        if (!health.valid) return false
+        val message = health.encode()
+        val feedback = feedbackChannel
+        if (!isChannelOpen(feedback)) return sendControl(message)
+        val sent = sendMessage(feedback, message)
+        if (sent && feedbackSent.compareAndSet(false, true))
+            Log.i("RtcEngine", "Expiring feedback sent")
+        return sent
+    }
+
+    fun sendControl(message: String): Boolean = sendMessage(channel, message)
+
+    private fun sendMessage(dc: DataChannel?, message: String): Boolean {
+        if (dc == null || closing.get()) return false
+        return try {
+            if (dc.state() != DataChannel.State.OPEN) return false
+            val bytes = message.toByteArray(StandardCharsets.UTF_8)
+            if (!ControlTraffic.canSend(message, dc.bufferedAmount(), bytes.size)) return false
+            dc.send(DataChannel.Buffer(ByteBuffer.wrap(bytes), false))
+        } catch (_: Exception) { false }
     }
 
     fun onSignal(message: WireMessage) {
         when (message) {
             is WireMessage.Offer -> {
-                setRemote(SessionDescription.Type.OFFER, message.sdp) { createAnswer() }
+                setRemote(SessionDescription.Type.OFFER, message.sdp) {
+                    // A receiver-only offer already contains a video m-line. Reserve its sender
+                    // without opening a camera so audio-first sessions can later attach a track.
+                    if (role == Role.BABY && audioOnly && videoSender == null) {
+                        try {
+                            val transceiver = peer?.transceivers?.firstOrNull {
+                                it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO && it.mid != null && !it.isStopped
+                            }
+                            if (transceiver?.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY) == true) {
+                                videoTransceiver = transceiver
+                                videoSender = transceiver.sender
+                                videoSender?.setStreams(listOf("local"))
+                            }
+                        } catch (e: Exception) { Log.w("RtcEngine", "Video sender reservation failed", e) }
+                    }
+                    createAnswer()
+                }
             }
             is WireMessage.Answer -> {
                 setRemote(SessionDescription.Type.ANSWER, message.sdp) {}
@@ -536,13 +676,22 @@ class RtcEngine(
     private fun updateEncoderBitrate() {
         val sender = videoSender ?: return
         try {
+            val ceiling = videoRate.limit(qualityProfile.maxBitrateBps)
+            val fps = minOf(qualityProfile.fps, currentCapture.fps)
+            if (ceiling == appliedVideoCeiling && fps == appliedVideoFps) return
             val parameters = sender.parameters
             if (parameters.encodings.isEmpty()) return
+            parameters.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
             parameters.encodings.forEach {
-                it.maxBitrateBps = qualityProfile.maxBitrateBps
-                it.maxFramerate = qualityProfile.fps
+                it.maxBitrateBps = ceiling
+                it.minBitrateBps = null
+                it.maxFramerate = fps
             }
-            sender.setParameters(parameters)
+            if (sender.setParameters(parameters)) {
+                appliedVideoCeiling = ceiling
+                appliedVideoFps = fps
+                Log.i("RtcEngine", "Video sender ceiling: $ceiling bps")
+            } else Log.w("RtcEngine", "Video sender parameters rejected")
         } catch (e: Exception) {
             Log.w("RtcEngine", "Video bitrate cannot be changed", e)
         }
@@ -586,10 +735,7 @@ class RtcEngine(
             qualityProfile = next
             adaptive.applied(next, android.os.SystemClock.elapsedRealtime())
             updateEncoderBitrate()
-            peer?.let { connection ->
-                try { connection.setBitrate(null, minOf(next.maxBitrateBps / 2, 3_000_000), next.maxBitrateBps) }
-                catch (e: Exception) { Log.w("RtcEngine", "Video bitrate request rejected", e) }
-            }
+
         } catch (e: Exception) {
             adaptive.applied(qualityProfile, android.os.SystemClock.elapsedRealtime())
             onError("Камера не сменила режим: ${e.message}")
@@ -615,6 +761,14 @@ class RtcEngine(
     @Synchronized fun setReceiverCodecBudgets(budgets: VideoCodecBudgets): VideoQuality? {
         if (role != Role.BABY || budgets == receiverCodecBudgets) return null
         receiverCodecBudgets = budgets
+        val previous = qualityProfile
+        applyCameraQuality(initialCameraQuality())
+        return if (previous != qualityProfile) qualityProfile else null
+    }
+
+    @Synchronized internal fun setReceiverCodecProfiles(profiles: VideoCodecProfiles): VideoQuality? {
+        if (role != Role.BABY || profiles == receiverCodecProfiles) return null
+        receiverCodecProfiles = profiles
         val previous = qualityProfile
         applyCameraQuality(initialCameraQuality())
         return if (previous != qualityProfile) qualityProfile else null
@@ -659,9 +813,12 @@ class RtcEngine(
     }
 
     @Synchronized fun receiveHealth(health: ReceptionHealth): VideoQuality? {
-        if (role != Role.BABY || requestedQuality != VideoQuality.AUTO || thermalSevere ||
-            !health.valid || peer == null) return null
-        val next = adaptive.accept(health, eligibleProfiles(), android.os.SystemClock.elapsedRealtime())
+        if (role != Role.BABY || audioOnly || !health.valid || peer == null) return null
+        val now = android.os.SystemClock.elapsedRealtime()
+        videoRate.observe(health, now, qualityProfile.maxBitrateBps)
+        updateEncoderBitrate()
+        if (requestedQuality != VideoQuality.AUTO || thermalSevere) return null
+        val next = adaptive.accept(health, eligibleProfiles(), now)
             ?: return null
         val previous = qualityProfile
         applyCameraQuality(next)
@@ -691,23 +848,29 @@ class RtcEngine(
         try { channel?.unregisterObserver() } catch (_: Exception) {}
         try { channel?.close() } catch (_: Exception) {}
         channel = null
+        try { feedbackChannel?.unregisterObserver() } catch (_: Exception) {}
+        try { feedbackChannel?.close() } catch (_: Exception) {}
+        feedbackChannel = null
+        feedbackSupported = false
+        feedbackSent.set(false)
         inboundAudioTrack = null
-        previousBytes = -1L
-        previousStatsTime = 0L
-        previousReceivedPackets = -1L
-        previousLostPackets = -1L
-        previousDecodedFrames = -1L
-        previousDroppedFrames = -1L
-        measuredReceiveFps = 0.0
+        receptionSampler = VideoReceptionSampler()
+        receivedFrames = 0
+        lastReceivedReport = android.os.SystemClock.elapsedRealtime()
         timingSampler.reset()
         if (role == Role.BABY) {
             receiverLimit = VideoEndpointLimit.UNKNOWN
             receiverCodecBudgets = VideoCodecBudgets(emptyMap())
+            receiverCodecProfiles = VideoCodecProfiles.EMPTY
             negotiatedVideoCodec = null
             audioPeerConnectedAt = 0L
             autoInitialized = false
         }
+        videoRate.reset()
+        appliedVideoCeiling = null
+        appliedVideoFps = null
         videoSender = null
+        videoTransceiver = null
         try { peer?.close() } catch (_: Exception) {}
         try { peer?.dispose() } catch (_: Exception) {}
         peer = null
@@ -719,12 +882,7 @@ class RtcEngine(
 
     @Synchronized fun stop() {
         closePeer()
-        try { capturer?.stopCapture() } catch (_: Exception) {}
-        capturer?.dispose(); capturer = null
-        texture?.dispose(); texture = null
-        MonitorBus.setCameraVideoTrack(null)
-        videoTrack?.dispose(); videoTrack = null
-        videoSource?.dispose(); videoSource = null
+        try { releaseVideoCapture() } catch (e: Exception) { Log.w("RtcEngine", "Video release failed", e) }
         audioTrack?.dispose(); audioTrack = null
         audioSource?.dispose(); audioSource = null
         factory?.dispose(); factory = null

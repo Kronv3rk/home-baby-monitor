@@ -6,13 +6,15 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.ui.graphics.Color
+import androidx.compose.runtime.SideEffect
+import androidx.core.view.WindowCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
@@ -40,6 +42,19 @@ class MainActivity : ComponentActivity() {
         if (granted) openQrScanner()
         else MonitorBus.mutate { it.copy(error = "Для сканирования нужен доступ к камере") }
     }
+    private val cameraForVideoMode = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted && MonitorBus.state.value.role == Role.BABY && MonitorBus.state.value.audioOnly)
+            sendCommand(MonitorService.ACTION_VIDEO_MODE, false)
+        else if (!granted) MonitorBus.mutate { it.copy(error = "Разрешите доступ к камере для видео") }
+    }
+
+    private fun changeVideoMode(audioOnly: Boolean) {
+        if (MonitorBus.state.value.role != Role.BABY) return
+        if (audioOnly || ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+            sendCommand(MonitorService.ACTION_VIDEO_MODE, audioOnly)
+        else cameraForVideoMode.launch(Manifest.permission.CAMERA)
+    }
+
     private fun openQrScanner() {
         barcodeScan.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
             .setPrompt("Наведите камеру на QR-код").setBeepEnabled(false).setOrientationLocked(false))
@@ -76,7 +91,7 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.NEARBY_WIFI_DEVICES)
     }
 
-    private fun startSession(role: Role, ip: String, pin: String) {
+    private fun startSession(role: Role, ip: String, pin: String, audioOnly: Boolean = false) {
         if (role == Role.PARENT && PairingCode.normalize(pin) == null) {
             MonitorBus.mutate { it.copy(error = "Введите код из 20 символов с экрана камеры") }
             return
@@ -85,12 +100,13 @@ class MainActivity : ComponentActivity() {
             MonitorBus.mutate { it.copy(error = "Используйте локальный IPv4-адрес камеры (например, 192.168.1.15)") }
             return
         }
-        val request = requiredPermissions(role == Role.BABY)
+        val request = requiredPermissions(role == Role.BABY && !audioOnly)
         val action = {
             val intent = Intent(this, MonitorService::class.java).apply {
                 this.action = if (role == Role.BABY) MonitorService.ACTION_BABY else MonitorService.ACTION_PARENT
                 putExtra(MonitorService.EXTRA_IP, ip)
                 putExtra(MonitorService.EXTRA_PIN, pin)
+                putExtra(MonitorService.EXTRA_AUDIO_ONLY, audioOnly)
             }
             try {
                 ContextCompat.startForegroundService(this, intent)
@@ -150,14 +166,18 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         setContent {
             val state by MonitorBus.state.collectAsStateWithLifecycle()
-            MaterialTheme(colorScheme = darkColorScheme(
-                background = base, surface = panel,
-                primary = teal, onPrimary = Color(0xFF081920),
-                secondary = muted, onSurface = Color.White,
-                error = coral
-            )) {
+            val dark = isSystemInDarkTheme()
+            val colors = remember(dark) { monitorColorScheme(dark) }
+            SideEffect {
+                WindowCompat.getInsetsController(window, window.decorView).apply {
+                    isAppearanceLightStatusBars = !dark
+                    isAppearanceLightNavigationBars = !dark
+                }
+            }
+            MaterialTheme(colorScheme = colors) {
                 val canShareCrashReport = remember { CrashDiagnostics.available(this@MainActivity) }
                 MonitorScreen(state,
                     crashAvailable = canShareCrashReport,
@@ -174,14 +194,16 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     },
-                    startBaby = { startSession(Role.BABY, "", "") },
+                    startBaby = { audioOnly -> startSession(Role.BABY, "", "", audioOnly) },
                     startParent = { ip, pin -> startSession(Role.PARENT, ip, pin) },
                     scanQr = { scanQr() },
                     stop = { sendCommand(MonitorService.ACTION_STOP) },
+                    backgroundSession = { moveTaskToBack(true) },
                     acknowledgeAlert = { sendCommand(MonitorService.ACTION_ACK_ALERT) },
                     talk = { on -> sendCommand(MonitorService.ACTION_TALK, on) },
                     night = { on -> sendCommand(MonitorService.ACTION_NIGHT, on) },
                     torch = { on -> sendCommand(MonitorService.ACTION_TORCH, on) },
+                    changeVideoMode = ::changeVideoMode,
                     cameraMic = { enabled -> sendCommand(MonitorService.ACTION_CAMERA_MIC, enabled) },
                     speaker = { enabled -> sendCommand(MonitorService.ACTION_SPEAKER, enabled) },
                     playbackVolume = { volume ->
