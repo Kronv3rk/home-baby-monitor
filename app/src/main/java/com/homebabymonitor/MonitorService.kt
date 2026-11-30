@@ -26,6 +26,7 @@ import com.homebabymonitor.core.SleepSound
 import com.homebabymonitor.core.SleepCommand
 import com.homebabymonitor.audio.SleepAudioPlayer
 import com.homebabymonitor.core.SessionWatchdog
+import com.homebabymonitor.core.SessionWakeLease
 import com.homebabymonitor.core.IncidentAlarmController
 import com.homebabymonitor.core.CaptureRecoveryGate
 import com.homebabymonitor.core.LocalAddress
@@ -87,7 +88,7 @@ class MonitorService : Service() {
     private var mediaStarted = false
     private val iceConnected = AtomicBoolean(false)
     private val firstVideoFrameReceived = AtomicBoolean(false)
-    private var wakeLock: PowerManager.WakeLock? = null
+    private var wakeLease: SessionWakeLease? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var multicastLock: WifiManager.MulticastLock? = null
     private var torchOn = false
@@ -717,6 +718,9 @@ class MonitorService : Service() {
     private fun tick() {
         if (!running.get()) return
         try {
+            wakeLease?.refresh(SystemClock.elapsedRealtime())
+        } catch (e: Exception) { Log.w("MonitorService", "Could not renew CPU wake lease", e) }
+        try {
             pipe?.send(WireMessage.Ping)
             if (role == Role.BABY) {
                 val audioOnly = MonitorBus.state.value.audioOnly
@@ -868,7 +872,14 @@ class MonitorService : Service() {
     private fun acquirePowerLocks() {
         try {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HomeBabyMonitor:Session").apply { acquire() }
+            val lock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HomeBabyMonitor:Session").apply {
+                setReferenceCounted(false)
+            }
+            wakeLease = SessionWakeLease(
+                acquire = { timeout -> lock.acquire(timeout) },
+                release = { if (lock.isHeld) lock.release() }
+            )
+            wakeLease?.start(SystemClock.elapsedRealtime())
             val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
             @Suppress("DEPRECATION")
             wifiLock = wifi.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "HomeBabyMonitor:Wifi").apply { acquire() }
@@ -891,7 +902,8 @@ class MonitorService : Service() {
         try { engine?.stop() } catch (_: Exception) {}
         engine = null
         if (torchOn) try { updateTorch(false) } catch (_: Exception) {}
-        try { if (wakeLock?.isHeld == true) wakeLock?.release() } catch (_: Exception) {}
+        try { wakeLease?.stop() } catch (e: Exception) { Log.w("MonitorService", "Could not release CPU wake lease", e) }
+        wakeLease = null
         try { if (wifiLock?.isHeld == true) wifiLock?.release() } catch (_: Exception) {}
         try { if (multicastLock?.isHeld == true) multicastLock?.release() } catch (_: Exception) {}
         restoreAudioOutput()
