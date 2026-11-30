@@ -22,6 +22,7 @@ import com.homebabymonitor.core.CaptureRecoveryGate
 import com.homebabymonitor.core.InitializationGate
 import com.homebabymonitor.core.WireMessage
 import com.homebabymonitor.core.VideoModeTransition
+import com.homebabymonitor.core.VideoRateGuard
 import org.webrtc.*
 import org.webrtc.audio.JavaAudioDeviceModule
 import java.nio.ByteBuffer
@@ -76,6 +77,9 @@ class RtcEngine(
     private var negotiatedVideoCodec: String? = null
     private var thermalSevere = false
     private val adaptive = AdaptiveVideoPolicy()
+    private val videoRate = VideoRateGuard()
+    private var appliedVideoCeiling: Int? = null
+    private var appliedVideoFps: Int? = null
     private var autoInitialized = false
     @Volatile private var lastMicrophoneSamplesAt = 0L
     @Volatile private var audioPeerConnectedAt = 0L
@@ -256,7 +260,11 @@ class RtcEngine(
             release = ::releaseVideoCapture,
             open = ::openCamera,
             attach = { videoTrack?.let { sender?.setTrack(it, false) ?: (connection == null) } == true })
-        if (success && !targetAudioOnly) updateEncoderBitrate()
+        if (success && !targetAudioOnly) {
+            appliedVideoCeiling = null
+            appliedVideoFps = null
+            updateEncoderBitrate()
+        }
         return success
     }
 
@@ -308,13 +316,18 @@ class RtcEngine(
         val connection = factory?.createPeerConnection(config, observer)
         if (connection == null) { onError("Не удалось создать WebRTC-соединение"); return }
         peer = connection
-        audioTrack?.let { connection.addTrack(it, listOf("local")) }
+        audioTrack?.let { track ->
+            val sender = connection.addTrack(track, listOf("local"))
+            try {
+                val parameters = sender.parameters
+                parameters.encodings.forEach { it.bitratePriority = 2.0 }
+                if (!sender.setParameters(parameters)) Log.w("RtcEngine", "Audio priority request rejected")
+            } catch (e: Exception) { Log.w("RtcEngine", "Audio priority unavailable", e) }
+        }
         if (role == Role.BABY) videoTrack?.let {
             videoSender = connection.addTrack(it, listOf("local"))
             updateEncoderBitrate()
-            // Let WebRTC's congestion controller adapt below this ceiling on weak Wi-Fi.
-            try { connection.setBitrate(null, minOf(qualityProfile.maxBitrateBps / 2, 3_000_000), qualityProfile.maxBitrateBps) }
-            catch (e: Exception) { Log.w("RtcEngine", "Initial video bitrate unavailable", e) }
+
         }
         if (role == Role.PARENT) {
             connection.addTransceiver(
@@ -598,13 +611,22 @@ class RtcEngine(
     private fun updateEncoderBitrate() {
         val sender = videoSender ?: return
         try {
+            val ceiling = videoRate.limit(qualityProfile.maxBitrateBps)
+            val fps = minOf(qualityProfile.fps, currentCapture.fps)
+            if (ceiling == appliedVideoCeiling && fps == appliedVideoFps) return
             val parameters = sender.parameters
             if (parameters.encodings.isEmpty()) return
+            parameters.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
             parameters.encodings.forEach {
-                it.maxBitrateBps = qualityProfile.maxBitrateBps
-                it.maxFramerate = qualityProfile.fps
+                it.maxBitrateBps = ceiling
+                it.minBitrateBps = null
+                it.maxFramerate = fps
             }
-            sender.setParameters(parameters)
+            if (sender.setParameters(parameters)) {
+                appliedVideoCeiling = ceiling
+                appliedVideoFps = fps
+                Log.i("RtcEngine", "Video sender ceiling: $ceiling bps")
+            } else Log.w("RtcEngine", "Video sender parameters rejected")
         } catch (e: Exception) {
             Log.w("RtcEngine", "Video bitrate cannot be changed", e)
         }
@@ -648,10 +670,7 @@ class RtcEngine(
             qualityProfile = next
             adaptive.applied(next, android.os.SystemClock.elapsedRealtime())
             updateEncoderBitrate()
-            peer?.let { connection ->
-                try { connection.setBitrate(null, minOf(next.maxBitrateBps / 2, 3_000_000), next.maxBitrateBps) }
-                catch (e: Exception) { Log.w("RtcEngine", "Video bitrate request rejected", e) }
-            }
+
         } catch (e: Exception) {
             adaptive.applied(qualityProfile, android.os.SystemClock.elapsedRealtime())
             onError("Камера не сменила режим: ${e.message}")
@@ -729,9 +748,12 @@ class RtcEngine(
     }
 
     @Synchronized fun receiveHealth(health: ReceptionHealth): VideoQuality? {
-        if (role != Role.BABY || requestedQuality != VideoQuality.AUTO || thermalSevere ||
-            !health.valid || peer == null) return null
-        val next = adaptive.accept(health, eligibleProfiles(), android.os.SystemClock.elapsedRealtime())
+        if (role != Role.BABY || audioOnly || !health.valid || peer == null) return null
+        val now = android.os.SystemClock.elapsedRealtime()
+        videoRate.observe(health, now, qualityProfile.maxBitrateBps)
+        updateEncoderBitrate()
+        if (requestedQuality != VideoQuality.AUTO || thermalSevere) return null
+        val next = adaptive.accept(health, eligibleProfiles(), now)
             ?: return null
         val previous = qualityProfile
         applyCameraQuality(next)
@@ -774,6 +796,9 @@ class RtcEngine(
             audioPeerConnectedAt = 0L
             autoInitialized = false
         }
+        videoRate.reset()
+        appliedVideoCeiling = null
+        appliedVideoFps = null
         videoSender = null
         videoTransceiver = null
         try { peer?.close() } catch (_: Exception) {}
