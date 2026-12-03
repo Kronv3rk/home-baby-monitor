@@ -25,5 +25,13 @@ fun main() {
     check(initial.problem(56_000) == null)
     initial.heartbeat(66_000)
     check(initial.problem(67_001) == SessionWatchdog.Problem.VIDEO_MISSING)
+    val ordered = SessionWatchdog()
+    ordered.started(1000)
+    ordered.connected(2000)
+    ordered.heartbeat(9000)
+    ordered.heartbeat(3000)
+    ordered.videoFrame(10000)
+    check(ordered.problem(12000) == null) { "Delayed heartbeat must not roll back freshness" }
+
     println("SessionWatchdogSmokeTest: ALL PASSED")
 }

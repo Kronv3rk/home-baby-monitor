@@ -75,7 +75,8 @@ class SessionWatchdog(
     }
 
     @Synchronized fun heartbeat(nowMillis: Long) {
-        if (connectedAt != null) lastHeartbeat = nowMillis
+        val connected = connectedAt ?: return
+        if (nowMillis >= (lastHeartbeat ?: connected)) lastHeartbeat = nowMillis
     }
 
     @Synchronized fun videoFrame(nowMillis: Long) {
