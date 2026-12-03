@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="330" viewBox="0 0 960 330" role="img" aria-labelledby="title desc">
+<title id="title">HomeBabyMonitor</title><desc id="desc">Два телефона в одной сети Wi-Fi, видео и двусторонний звук.</desc>
+<defs><linearGradient id="bg" x2="1" y2="1"><stop stop-color="#102c2b"/><stop offset="1" stop-color="#142132"/></linearGradient></defs>
+<rect width="960" height="330" rx="26" fill="url(#bg)"/>
+<g font-family="Arial, sans-serif">
+<path d="M56 68 C56 55 73 51 82 64 C91 51 108 55 108 68 C108 82 82 98 82 98 C82 98 56 82 56 68Z" fill="#81dfc1"/>
+<text x="56" y="146" font-size="46" font-weight="700" fill="#f3faf8">HomeBabyMonitor</text>
+<text x="58" y="186" font-size="24" fill="#c6e0db">Видеоняня для Android</text>
+<text x="58" y="229" font-size="18" fill="#a9c5c6">Видео и звук по локальной сети Wi-Fi</text>
+<text x="58" y="255" font-size="18" fill="#a9c5c6">Без облачного сервера</text>
+<g transform="translate(590 45)"><rect width="106" height="211" rx="22" fill="#223f40" stroke="#76d8be" stroke-width="2"/><rect x="8" y="10" width="90" height="190" rx="15" fill="#183232"/><rect x="27" y="18" width="52" height="5" rx="2.5" fill="#446761"/><g stroke="#81dfc1" fill="none" stroke-width="3" stroke-linejoin="round"><rect x="25" y="66" width="35" height="28" rx="6"/><path d="M60 75L79 65V95L60 85"/><path d="M24 134h8l6 -13 8 26 9 -34 9 25 6 -4h12"/></g></g>
+<g transform="translate(803 45)"><rect width="106" height="211" rx="22" fill="#273c50" stroke="#a9c5fa" stroke-width="2"/><rect x="8" y="10" width="90" height="190" rx="15" fill="#182c40"/><rect x="27" y="18" width="52" height="5" rx="2.5" fill="#506780"/><rect x="19" y="56" width="68" height="54" rx="8" fill="#273f56" stroke="#a9c5fa"/><path d="M25 99l16 -17 12 10 14 -22 14 29" stroke="#a9c5fa" stroke-width="2.5" fill="none"/><g stroke="#a9c5fa" stroke-width="3" fill="none"><path d="M32 137h42M39 148h28M46 159h14"/></g></g>
+<g stroke-width="2.5" fill="none" stroke-linecap="round"><path d="M710 111H789m-8 -7 8 7 -8 7" stroke="#81dfc1"/><path d="M789 187H710m8 -7 -8 7 8 7" stroke="#a9c5fa"/><path d="M733 145q17 -14 34 0m-28 7q11 -9 22 0m-16 7q5 -4 10 0" stroke="#c6e0db"/></g>
+<text x="643" y="285" font-size="16" text-anchor="middle" fill="#c6e0db">Камера</text><text x="856" y="285" font-size="16" text-anchor="middle" fill="#c6e0db">Монитор</text>
+</g></svg>
