@@ -1,0 +1,28 @@
+flowchart LR
+    subgraph Camera["Телефон ребёнка"]
+        direction TB
+        CUI["Интерфейс Compose"] -->|Команды| CS["MonitorService"]
+        CS -->|Состояние| CB["MonitorBus"]
+        CB --> CUI
+        CS --> CR["RtcEngine"]
+        CS --> CA["Звуки для сна"]
+        CS --> CN["BabySignalServer"]
+        CR -->|Предпросмотр| CB
+    end
+    subgraph Monitor["Телефон родителя"]
+        direction TB
+        MUI["Интерфейс Compose"] -->|Команды| MS["MonitorService"]
+        MS -->|Состояние| MB["MonitorBus"]
+        MB --> MUI
+        MS --> MR["RtcEngine"]
+        MS --> MN["ParentConnector"]
+        MR -->|Входящее видео| MB
+        MR -->|Кадры и события| MS
+        MS --> MW["SessionWatchdog"]
+        MW -->|Состояние потока| MS
+        MS --> MA["Оповещения Android"]
+    end
+    CN <-->|TCP-сигнализация| MN
+    CR -->|Видео и звук · WebRTC| MR
+    MR -->|Голос · WebRTC| CR
+    CR <-->|Команды и состояние · DataChannel| MR
